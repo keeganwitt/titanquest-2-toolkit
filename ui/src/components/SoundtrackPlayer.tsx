@@ -1,0 +1,269 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  exportSoundtrackTrack,
+  getSoundtrackAudio,
+  pickSaveOggPath,
+} from "../api";
+import type { SoundtrackTrack } from "../types";
+
+interface Props {
+  tracks: SoundtrackTrack[];
+  onNotify: (msg: string) => void;
+  onError: (err: string) => void;
+}
+
+function fmtSec(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return "0:00";
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${s.toString().padStart(2, "0")}`;
+}
+
+export function SoundtrackPlayer({ tracks, onNotify, onError }: Props) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [currentTrack, setCurrentTrack] = useState<SoundtrackTrack | null>(null);
+  const [audioSrc, setAudioSrc] = useState<string | null>(null);
+  const [loadingTrack, setLoadingTrack] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [shuffle, setShuffle] = useState(false);
+  const [repeat, setRepeat] = useState(false);
+  const [volume, setVolume] = useState(0.65);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [chapter, setChapter] = useState("All");
+
+  const chapters = useMemo(() => {
+    const s = new Set(tracks.map((t) => t.chapter));
+    return ["All", ...Array.from(s).sort()];
+  }, [tracks]);
+
+  const filteredTracks = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    return tracks.filter((t) => {
+      if (chapter !== "All" && t.chapter !== chapter) return false;
+      if (!q) return true;
+      return (
+        t.title.toLowerCase().includes(q) ||
+        t.chapter.toLowerCase().includes(q) ||
+        t.raw_name.toLowerCase().includes(q)
+      );
+    });
+  }, [tracks, chapter, filter]);
+
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.volume = volume;
+    }
+  }, [volume]);
+
+  const playTrack = async (track: SoundtrackTrack) => {
+    setLoadingTrack(true);
+    setCurrentTrack(track);
+    try {
+      const dataUrl = await getSoundtrackAudio(track.index);
+      setAudioSrc(dataUrl);
+      setCurrentTime(0);
+      setDuration(track.duration_seconds);
+      requestAnimationFrame(() => {
+        if (audioRef.current) {
+          audioRef.current.currentTime = 0;
+          void audioRef.current.play().then(() => setPlaying(true));
+        }
+      });
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setLoadingTrack(false);
+    }
+  };
+
+  const handleTogglePlay = async () => {
+    if (!currentTrack) {
+      const main =
+        tracks.find((t) => t.raw_name.includes("maintheme_menu")) ?? tracks[0];
+      if (main) await playTrack(main);
+      return;
+    }
+    const el = audioRef.current;
+    if (!el) return;
+    if (playing) {
+      el.pause();
+      setPlaying(false);
+    } else {
+      await el.play();
+      setPlaying(true);
+    }
+  };
+
+  const stepTrack = (delta: number) => {
+    if (tracks.length === 0) return;
+    if (shuffle) {
+      const rand = tracks[Math.floor(Math.random() * tracks.length)];
+      void playTrack(rand);
+      return;
+    }
+    const curIdx = currentTrack
+      ? tracks.findIndex((t) => t.index === currentTrack.index)
+      : -1;
+    const nextIdx = (curIdx + delta + tracks.length) % tracks.length;
+    void playTrack(tracks[nextIdx]);
+  };
+
+  const handleExport = async () => {
+    if (!currentTrack) return;
+    try {
+      const dest = await pickSaveOggPath(currentTrack.raw_name);
+      if (!dest) return;
+      const bytes = await exportSoundtrackTrack(currentTrack.index, dest);
+      onNotify(
+        `Exported '${currentTrack.title}' (${Math.round(bytes / 1024)} KB) to ${dest}`
+      );
+    } catch (e) {
+      onError(String(e));
+    }
+  };
+
+  if (tracks.length === 0) {
+    return null;
+  }
+
+  return (
+    <div className="soundtrack-wrapper">
+      {drawerOpen && (
+        <div className="soundtrack-drawer">
+          <div className="soundtrack-drawer-head">
+            <strong style={{ fontFamily: "var(--font-display)", color: "var(--gold-bright)" }}>
+              Titan Quest II Soundtrack ({tracks.length} tracks from music.bank)
+            </strong>
+            <div style={{ display: "flex", gap: 8 }}>
+              <select value={chapter} onChange={(e) => setChapter(e.target.value)}>
+                {chapters.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="search"
+                placeholder="Search tracks…"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+              />
+              <button onClick={() => setDrawerOpen(false)}>Close</button>
+            </div>
+          </div>
+          <div className="soundtrack-track-list">
+            {filteredTracks.map((t) => {
+              const active = currentTrack?.index === t.index;
+              return (
+                <button
+                  key={t.index}
+                  className={`track-row ${active ? "active" : ""}`}
+                  onClick={() => void playTrack(t)}
+                >
+                  <span className="track-row-title">{t.title}</span>
+                  <span className="track-row-meta">
+                    {t.chapter} · {fmtSec(t.duration_seconds)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <footer className="soundtrack-bar">
+        <audio
+          ref={audioRef}
+          src={audioSrc ?? undefined}
+          loop={repeat}
+          onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+          onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+          onEnded={() => {
+            if (!repeat) stepTrack(1);
+          }}
+        />
+
+        <div className="st-controls">
+          <button onClick={() => stepTrack(-1)} title="Previous track">
+            ⏮
+          </button>
+          <button
+            className="primary"
+            disabled={loadingTrack}
+            onClick={() => void handleTogglePlay()}
+          >
+            {loadingTrack ? "…" : playing ? "⏸" : "▶"}
+          </button>
+          <button onClick={() => stepTrack(1)} title="Next track">
+            ⏭
+          </button>
+          <button
+            className={shuffle ? "secondary" : ""}
+            onClick={() => setShuffle(!shuffle)}
+            title="Shuffle"
+          >
+            ⇄
+          </button>
+          <button
+            className={repeat ? "secondary" : ""}
+            onClick={() => setRepeat(!repeat)}
+            title="Repeat track"
+          >
+            ↻
+          </button>
+        </div>
+
+        <div className="st-now">
+          <div className="st-track-title">
+            {currentTrack
+              ? `${currentTrack.title} · ${currentTrack.chapter}`
+              : "Titan Quest II Soundtrack — Click Play or open Tracks"}
+          </div>
+          <div className="st-scrub">
+            <span>{fmtSec(currentTime)}</span>
+            <input
+              type="range"
+              min={0}
+              max={Math.max(1, duration)}
+              step={0.5}
+              value={currentTime}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setCurrentTime(v);
+                if (audioRef.current) audioRef.current.currentTime = v;
+              }}
+            />
+            <span>{fmtSec(duration)}</span>
+          </div>
+        </div>
+
+        <div className="st-right">
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.05}
+            value={volume}
+            onChange={(e) => setVolume(Number(e.target.value))}
+            title="Volume"
+            style={{ width: 84 }}
+          />
+          {currentTrack && (
+            <button onClick={() => void handleExport()} title="Export current track as .ogg">
+              Export .ogg
+            </button>
+          )}
+          <button
+            className={drawerOpen ? "secondary" : ""}
+            onClick={() => setDrawerOpen(!drawerOpen)}
+          >
+            Tracks ({tracks.length})
+          </button>
+        </div>
+      </footer>
+    </div>
+  );
+}
