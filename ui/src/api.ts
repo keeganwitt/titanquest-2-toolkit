@@ -121,15 +121,42 @@ export function decodeShareCode(code: string): Promise<SharedBuild> {
   return invoke<SharedBuild>("decode_share_code", { code });
 }
 
+const masteryIconBundleCache = new Map<string, MasteryIconBundle>();
+
+export function getCachedMasteryIconBundle(
+  masteryId: string
+): MasteryIconBundle | null {
+  return masteryIconBundleCache.get(masteryId) ?? null;
+}
+
 export function getMasteryIconBundle(
   masteryId: string,
   activeKeys: string[],
   passiveKeys: string[]
 ): Promise<MasteryIconBundle> {
+  const cached = masteryIconBundleCache.get(masteryId);
+  if (
+    cached &&
+    activeKeys.every((k) => k in cached.skill_icons || activeKeys.length === 0) &&
+    passiveKeys.every((k) => k in cached.skill_icons || passiveKeys.length === 0)
+  ) {
+    return Promise.resolve(cached);
+  }
   return invoke<MasteryIconBundle>("get_mastery_icon_bundle", {
     masteryId,
     activeKeys,
     passiveKeys,
+  }).then((bundle) => {
+    const prev = masteryIconBundleCache.get(masteryId);
+    const merged: MasteryIconBundle = prev
+      ? {
+          mastery_id: bundle.mastery_id,
+          emblem_url: bundle.emblem_url ?? prev.emblem_url,
+          skill_icons: { ...prev.skill_icons, ...bundle.skill_icons },
+        }
+      : bundle;
+    masteryIconBundleCache.set(masteryId, merged);
+    return merged;
   });
 }
 

@@ -1167,6 +1167,13 @@ textarea {
   resize: vertical;
 }
 
+input[type="range"] {
+  padding: 0;
+  border: none;
+  background: transparent;
+  accent-color: var(--gold);
+}
+
 @media (max-width: 1220px) {
   .planner-layout,
   .gear-planner-grid {
@@ -1519,11 +1526,74 @@ textarea {
   cursor: grabbing;
 }
 
+.worldmap-stage {
+  position: relative;
+  flex-shrink: 0;
+  transform-origin: center center;
+}
+
 .worldmap-img {
+  display: block;
   max-width: none;
   max-height: none;
-  transform-origin: center center;
   pointer-events: none;
+}
+
+.worldmap-pin {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid #0a1220;
+  background: rgba(130, 148, 174, 0.78);
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.85);
+  cursor: pointer;
+  z-index: 2;
+}
+
+.worldmap-pin.kind-shrine {
+  border-radius: 3px;
+  background: rgba(214, 154, 72, 0.88);
+}
+
+.worldmap-pin.discovered {
+  background: var(--gold-bright);
+  border-color: #142218;
+  box-shadow: 0 0 10px rgba(240, 198, 106, 0.9);
+}
+
+.worldmap-pin.selected {
+  width: 18px;
+  height: 18px;
+  background: #4ef2a1;
+  border-color: #ffffff;
+  box-shadow: 0 0 14px rgba(78, 242, 161, 0.95);
+  z-index: 4;
+}
+
+.worldmap-selected-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: var(--bg-1);
+  border: 1px solid var(--border-bronze);
+}
+
+.worldmap-list-btn {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  align-items: center;
+}
+
+.worldmap-list-btn:hover,
+.worldmap-list-btn.selected {
+  border-color: var(--gold);
 }
 
 .worldmap-list {
@@ -1706,6 +1776,8 @@ textarea {
 .tq2-3d-wrap {
   position: relative;
   height: 360px;
+  min-height: 360px;
+  flex-shrink: 0;
   border-radius: 10px;
   border: 1px solid var(--border-bronze);
   background: radial-gradient(circle at 50% 42%, rgba(44, 62, 88, 0.45) 0%, rgba(10, 16, 25, 0.94) 80%);
@@ -1716,7 +1788,8 @@ textarea {
 
 .tq2-3d-wrap.embedded {
   height: 290px;
-  flex: 1;
+  min-height: 290px;
+  flex: 1 0 290px;
   border-color: rgba(214, 173, 96, 0.28);
 }
 

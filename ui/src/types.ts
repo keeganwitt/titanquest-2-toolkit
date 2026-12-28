@@ -378,6 +378,17 @@ export interface MasteryIconBundle {
   skill_icons: Record<string, string>;
 }
 
+export interface WorldMapMarker {
+  id: string;
+  name: string;
+  kind: string;
+  category: string;
+  world_x: number;
+  world_y: number;
+  x_norm: number;
+  y_norm: number;
+}
+
 export interface WorldMapPayload {
   width: number;
   height: number;
@@ -389,6 +400,7 @@ export interface WorldMapPayload {
   max_y: number;
   tiles_decoded: number;
   image_data_url: string;
+  markers: WorldMapMarker[];
 }
 
 export interface RenderMeshPart {

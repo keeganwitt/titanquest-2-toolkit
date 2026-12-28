@@ -342,7 +342,7 @@ export function Character3DViewer({
       <div
         ref={containerRef}
         className="tq2-3d-canvas"
-        style={{ display: loading || !hasRenderableMesh ? "none" : "block" }}
+        style={{ visibility: loading || !hasRenderableMesh ? "hidden" : "visible" }}
       />
       {loading && <div className="tq2-3d-overlay">Loading 3D character…</div>}
 

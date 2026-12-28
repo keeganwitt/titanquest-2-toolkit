@@ -61,6 +61,8 @@ pub use soundtrack::{
 pub use texture::{
     DecodedTexture, decode_texture_to_data_url, decode_ue5_texture_uasset, encode_rgba_to_png,
     game_path_to_iostore_uasset, index_skill_and_mastery_icon_paths, resolve_item_icon_path,
-    resolve_mastery_emblem_path, resolve_skill_icon_path,
+    resolve_mastery_emblem_path, resolve_skill_icon_from_ability_uasset, resolve_skill_icon_path,
 };
-pub use worldmap::{WorldMapPayload, build_greece_world_map, load_or_build_greece_world_map};
+pub use worldmap::{
+    WorldMapMarker, WorldMapPayload, build_greece_world_map, load_or_build_greece_world_map,
+};

@@ -657,7 +657,19 @@ pub fn build_character_render_scene(
         || equipped_by_slot.contains_key("legs")
         || equipped_by_slot.contains_key("arms");
 
+    let mut right_palm = [if is_male { 0.61 } else { 0.54 }, 0.94, -0.02];
+    let mut left_palm = [if is_male { -0.61 } else { -0.54 }, 0.94, -0.02];
+
     if let Some((vp, tex_opt, geom)) = body_loaded {
+        let body_scale = if has_armor {
+            [0.982, 0.996, 0.982]
+        } else {
+            [1.0, 1.0, 1.0]
+        };
+        let (rp, lp) = compute_palm_anchors(&geom.positions, body_scale);
+        right_palm = rp;
+        left_palm = lp;
+
         let base_texture_url =
             tex_opt.and_then(|tp| decode_albedo_data_url(archive, tp, "", false, false));
         parts.push(RenderMeshPart {
@@ -673,11 +685,7 @@ pub fn build_character_render_scene(
             metalness: 0.02,
             offset: [0.0, 0.0, 0.0],
             rotation: [0.0, 0.0, 0.0],
-            scale: if has_armor {
-                [0.982, 0.996, 0.982]
-            } else {
-                [1.0, 1.0, 1.0]
-            },
+            scale: body_scale,
         });
     }
 
@@ -847,8 +855,9 @@ pub fn build_character_render_scene(
                 color: [0.58, 0.60, 0.64],
                 roughness: 0.36,
                 metalness: 0.68,
-                offset: [if is_male { 0.64 } else { 0.56 }, 0.94, 0.08],
-                rotation: [0.18, -0.15, 0.42],
+                offset: [right_palm[0], right_palm[1], right_palm[2] - 0.02],
+                // Local -Z faces camera after heroGroup PI Y-rotation; tilt weapon forward into grip.
+                rotation: [-0.32, 0.18, -0.18],
                 scale: [1.0, 1.0, 1.0],
             });
         }
@@ -877,11 +886,15 @@ pub fn build_character_render_scene(
                 },
                 roughness: 0.38,
                 metalness: 0.64,
-                offset: [if is_male { -0.64 } else { -0.56 }, 0.96, 0.10],
-                rotation: if is_shield {
-                    [0.0, 0.45, 0.0]
+                offset: if is_shield {
+                    [left_palm[0] - 0.04, left_palm[1] + 0.06, left_palm[2] - 0.05]
                 } else {
-                    [0.15, 0.35, -0.35]
+                    [left_palm[0], left_palm[1], left_palm[2] - 0.02]
+                },
+                rotation: if is_shield {
+                    [0.0, -0.35, 0.0]
+                } else {
+                    [-0.32, -0.18, 0.18]
                 },
                 scale: [1.0, 1.0, 1.0],
             });
@@ -1126,6 +1139,44 @@ fn resolve_armor_mesh(
             // Break ties by lexicographically smallest path (01/t1 before 17/t3).
             score_of(a).cmp(&score_of(b)).then_with(|| b.cmp(a))
         })
+}
+
+fn compute_palm_anchors(positions: &[f32], scale: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let mut max_x = f32::MIN;
+    let mut min_x = f32::MAX;
+    for c in positions.chunks_exact(3) {
+        let x = c[0] * scale[0];
+        if x > max_x {
+            max_x = x;
+        }
+        if x < min_x {
+            min_x = x;
+        }
+    }
+
+    let avg_band = |lo_x: f32, hi_x: f32, fallback: [f32; 3]| -> [f32; 3] {
+        let mut sum = [0.0f32; 3];
+        let mut n = 0usize;
+        for c in positions.chunks_exact(3) {
+            let x = c[0] * scale[0];
+            if x >= lo_x && x <= hi_x {
+                sum[0] += x;
+                sum[1] += c[1] * scale[1];
+                sum[2] += c[2] * scale[2];
+                n += 1;
+            }
+        }
+        if n > 0 {
+            [sum[0] / n as f32, sum[1] / n as f32, sum[2] / n as f32]
+        } else {
+            fallback
+        }
+    };
+
+    // Sample vertices 5–11 cm inward from each fingertip to locate the palm center.
+    let right = avg_band(max_x - 0.11, max_x - 0.05, [0.60, 0.94, -0.02]);
+    let left = avg_band(min_x + 0.05, min_x + 0.11, [-0.60, 0.94, -0.02]);
+    (right, left)
 }
 
 fn load_aligned_weapon_parts(

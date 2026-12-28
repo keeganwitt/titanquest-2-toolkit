@@ -20,7 +20,8 @@ use tq2_core::{
     encode_build_share_code, extract_soundtrack_ogg, index_skill_and_mastery_icon_paths,
     list_soundtrack_tracks, load_character_detail, load_character_list_item,
     load_detailed_masteries, load_or_build_greece_world_map, load_shared_caravan,
-    resolve_item_icon_path, resolve_mastery_emblem_path, resolve_skill_icon_path, scan_characters,
+    resolve_item_icon_path, resolve_mastery_emblem_path, resolve_skill_icon_from_ability_uasset,
+    resolve_skill_icon_path, scan_characters,
     transfer_item_between_characters, verify_saving_manifest,
 };
 
@@ -495,14 +496,18 @@ async fn get_mastery_icon_bundle(
 
         let mut skill_icons = HashMap::new();
         for key in active_keys {
-            if let Some(vp) = resolve_skill_icon_path(&icon_index, &mastery_id, false, &key)
+            let vp = resolve_skill_icon_path(&icon_index, &mastery_id, false, &key)
+                .or_else(|| resolve_skill_icon_from_ability_uasset(&archive, &mastery_id, &key));
+            if let Some(vp) = vp
                 && let Some(url) = decode_cached(&vp)
             {
                 skill_icons.insert(key, url);
             }
         }
         for key in passive_keys {
-            if let Some(vp) = resolve_skill_icon_path(&icon_index, &mastery_id, true, &key)
+            let vp = resolve_skill_icon_path(&icon_index, &mastery_id, true, &key)
+                .or_else(|| resolve_skill_icon_from_ability_uasset(&archive, &mastery_id, &key));
+            if let Some(vp) = vp
                 && let Some(url) = decode_cached(&vp)
             {
                 skill_icons.insert(key, url);

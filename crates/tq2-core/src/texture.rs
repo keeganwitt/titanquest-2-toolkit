@@ -365,8 +365,10 @@ pub fn resolve_item_icon_path(archive: &IoStoreArchive, item_or_icon_path: &str)
         ("/", "belt")
     } else if low.contains("potion") {
         ("/", "potion")
-    } else if low.contains("charm") || low.contains("relic") {
-        ("/", "charm")
+    } else if low.contains("charm") {
+        ("/relics_and_charms/charms/", "charm")
+    } else if low.contains("relic") {
+        ("/relics_and_charms/", "relic")
     } else {
         ("/", "")
     };
@@ -376,8 +378,10 @@ pub fn resolve_item_icon_path(archive: &IoStoreArchive, item_or_icon_path: &str)
         if !lp.ends_with(".uasset") || !lp.contains("/t_icon_") {
             return false;
         }
-        let in_item_icons =
-            lp.contains("/item_icon_rendering/") || lp.contains("/ui/icons/items/") || lp.contains("/ui/icons/");
+        let in_item_icons = lp.contains("/item_icon_rendering/")
+            || lp.contains("/ui/icons/items/")
+            || lp.contains("/ui/icons/")
+            || lp.contains("/relics_and_charms/");
         if !in_item_icons {
             return false;
         }
@@ -421,7 +425,10 @@ pub fn resolve_item_icon_path(archive: &IoStoreArchive, item_or_icon_path: &str)
         let score_of = |p: &str| -> usize {
             let lp = p.to_ascii_lowercase();
             let mut score = 0usize;
-            if lp.contains("/item_icon_rendering/") {
+            if lp.contains("/item_icon_rendering/") || lp.contains("/relics_and_charms/") {
+                score += 6;
+            }
+            if lp.contains("_complete_") {
                 score += 6;
             }
             if slot_folder != "/" && lp.contains(slot_folder) {
@@ -504,6 +511,88 @@ pub fn resolve_skill_icon_path(
                 .find(|(stem, _)| stem.contains(&m) && stem.contains(&clean_key))
         })
         .map(|(_, path)| path.clone())
+}
+
+// Fallback for skills whose icon filename uses an older codename: read the exact
+// /Game/TQ2/Data/UI/Icons/Spells/t_icon_* reference embedded in the skill's ability .uasset.
+pub fn resolve_skill_icon_from_ability_uasset(
+    archive: &IoStoreArchive,
+    mastery_id: &str,
+    skill_key: &str,
+) -> Option<String> {
+    let m_folder = format!("/{}/", mastery_id.to_ascii_lowercase());
+    let clean_key = skill_key.to_ascii_lowercase().replace('_', "");
+    if clean_key.len() < 3 {
+        return None;
+    }
+
+    let extract_icon = |bytes: &[u8]| -> Option<String> {
+        let needle = b"/Game/TQ2/Data/UI/Icons/";
+        let pos = bytes.windows(needle.len()).position(|w| w == needle)?;
+        let mut end = pos + needle.len();
+        let mut seen_t_icon = false;
+        while end < bytes.len() {
+            let b = bytes[end];
+            if b == b'/' && seen_t_icon {
+                break;
+            }
+            if !(b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-')) {
+                break;
+            }
+            end += 1;
+            if !seen_t_icon
+                && bytes[pos..end]
+                    .windows(7)
+                    .any(|w| w.eq_ignore_ascii_case(b"t_icon_"))
+            {
+                seen_t_icon = true;
+            }
+        }
+        let game_path = String::from_utf8_lossy(&bytes[pos..end]);
+        if seen_t_icon {
+            Some(game_path_to_iostore_uasset(&game_path))
+        } else {
+            None
+        }
+    };
+
+    // Pass 1: fast match by ability .uasset filename
+    let all_mastery_assets = archive.find_paths_matching(|p| {
+        let lp = p.to_ascii_lowercase();
+        lp.contains("/data/abilities/player/masteries/")
+            && lp.contains(&m_folder)
+            && lp.ends_with(".uasset")
+            && !lp.contains("_feat_")
+            && !lp.contains("/modifiers/")
+    });
+
+    for vp in all_mastery_assets
+        .iter()
+        .filter(|p| p.to_ascii_lowercase().replace('_', "").contains(&clean_key))
+    {
+        if let Ok(bytes) = archive.read_file_by_path(vp)
+            && let Some(icon) = extract_icon(&bytes)
+        {
+            return Some(icon);
+        }
+    }
+
+    // Pass 2: match renamed abilities by their embedded CSV key (e.g. "<SkillKey>_0Name").
+    let key_needle_0 = format!("{skill_key}_0name").to_ascii_lowercase();
+    let key_needle_1 = format!("{skill_key}_name").to_ascii_lowercase();
+    for vp in &all_mastery_assets {
+        let Ok(bytes) = archive.read_file_by_path(vp) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+        if (text.contains(&key_needle_0) || text.contains(&key_needle_1))
+            && let Some(icon) = extract_icon(&bytes)
+        {
+            return Some(icon);
+        }
+    }
+
+    None
 }
 
 pub fn resolve_mastery_emblem_path(

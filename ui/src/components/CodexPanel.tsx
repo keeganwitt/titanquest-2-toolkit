@@ -1,6 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
-import { getItemIcon } from "../api";
-import type { CharacterDetail, ReferenceDatabase } from "../types";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  getCachedMasteryIconBundle,
+  getItemIcon,
+  getMasteryIconBundle,
+} from "../api";
+import { formatSkillDescription } from "../formatText";
+import type { CharacterDetail, MasteryIconBundle, ReferenceDatabase } from "../types";
 import { Character3DViewer } from "./Character3DViewer";
 
 interface CodexPreviewTarget {
@@ -9,6 +14,129 @@ interface CodexPreviewTarget {
   subtitle: string;
   assetPath: string;
   badge?: string;
+}
+
+const itemIconMemCache = new Map<string, string | null>();
+const iconQueue: Array<() => void> = [];
+let activeIconLoads = 0;
+const MAX_CONCURRENT_ICON_LOADS = 4;
+
+function pumpIconQueue() {
+  while (activeIconLoads < MAX_CONCURRENT_ICON_LOADS && iconQueue.length > 0) {
+    const next = iconQueue.shift();
+    if (next) next();
+  }
+}
+
+function loadItemIconQueued(assetPath: string): Promise<string | null> {
+  if (itemIconMemCache.has(assetPath)) {
+    return Promise.resolve(itemIconMemCache.get(assetPath) ?? null);
+  }
+  return new Promise((resolve) => {
+    iconQueue.push(() => {
+      activeIconLoads += 1;
+      void getItemIcon(assetPath)
+        .then((url) => {
+          itemIconMemCache.set(assetPath, url);
+          resolve(url);
+        })
+        .catch(() => {
+          itemIconMemCache.set(assetPath, null);
+          resolve(null);
+        })
+        .finally(() => {
+          activeIconLoads -= 1;
+          pumpIconQueue();
+        });
+    });
+    pumpIconQueue();
+  });
+}
+
+function CodexItemCard({
+  item,
+  onClick,
+}: {
+  item: ReferenceDatabase["items"][number];
+  onClick: () => void;
+}) {
+  const cardRef = useRef<HTMLButtonElement | null>(null);
+  const [visible, setVisible] = useState(() =>
+    itemIconMemCache.has(item.asset_path)
+  );
+  const [iconUrl, setIconUrl] = useState<string | null>(
+    () => itemIconMemCache.get(item.asset_path) ?? null
+  );
+
+  useEffect(() => {
+    if (visible) return;
+    const el = cardRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisible(true);
+          obs.disconnect();
+        }
+      },
+      { rootMargin: "120px" }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible) return;
+    if (itemIconMemCache.has(item.asset_path)) {
+      setIconUrl(itemIconMemCache.get(item.asset_path) ?? null);
+      return;
+    }
+    let cancelled = false;
+    void loadItemIconQueued(item.asset_path).then((u) => {
+      if (!cancelled) setIconUrl(u);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, item.asset_path]);
+
+  return (
+    <button
+      ref={cardRef}
+      type="button"
+      className={`item-card ${item.is_unique ? "rarity-legendary" : "rarity-magic"}`}
+      style={{ textAlign: "left", cursor: "pointer" }}
+      onClick={onClick}
+    >
+      <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+        {iconUrl ? (
+          <img
+            src={iconUrl}
+            alt={item.display_name}
+            className="tq2-item-thumb"
+          />
+        ) : (
+          <div className="tq2-item-thumb" />
+        )}
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div className="item-slot-tag">
+            <span>
+              {item.category.toLowerCase() === item.sub_category.toLowerCase()
+                ? item.category
+                : `${item.category} · ${item.sub_category}`}
+            </span>
+            {item.is_unique && (
+              <span style={{ color: "var(--gold-bright)" }}>Unique</span>
+            )}
+          </div>
+          <div className="item-name">{item.display_name}</div>
+        </div>
+      </div>
+    </button>
+  );
 }
 
 interface Props {
@@ -27,6 +155,42 @@ export function CodexPanel({ database, character }: Props) {
   const [selectedMasteryId, setSelectedMasteryId] = useState("warfare");
   const [preview, setPreview] = useState<CodexPreviewTarget | null>(null);
   const [previewIcon, setPreviewIcon] = useState<string | null>(null);
+  const [masteryIcons, setMasteryIcons] = useState<MasteryIconBundle | null>(null);
+
+  const activeMasteryForIcons = useMemo(() => {
+    if (!database) return null;
+    return (
+      database.masteries.find((m) => m.id === selectedMasteryId) ??
+      database.masteries[0] ??
+      null
+    );
+  }, [database, selectedMasteryId]);
+
+  useEffect(() => {
+    if (!activeMasteryForIcons) {
+      setMasteryIcons(null);
+      return;
+    }
+    const cached = getCachedMasteryIconBundle(activeMasteryForIcons.id);
+    if (cached) {
+      setMasteryIcons(cached);
+    }
+    let cancelled = false;
+    void getMasteryIconBundle(
+      activeMasteryForIcons.id,
+      activeMasteryForIcons.actives.map((a) => a.key),
+      activeMasteryForIcons.passives.map((p) => p.key)
+    )
+      .then((bundle) => {
+        if (!cancelled) setMasteryIcons(bundle);
+      })
+      .catch(() => {
+        if (!cancelled) setMasteryIcons(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeMasteryForIcons]);
 
   useEffect(() => {
     if (!preview || preview.kind !== "item") {
@@ -174,12 +338,23 @@ export function CodexPanel({ database, character }: Props) {
 
             {activeMastery && (
               <div>
-                <h3 className="card-title" style={{ marginBottom: 4 }}>
-                  {activeMastery.name} — {activeMastery.slogan}
-                </h3>
-                <p style={{ color: "var(--text-muted)", marginTop: 0 }}>
-                  {activeMastery.description}
-                </p>
+                <div className="tq2-tree-emblem-row" style={{ marginBottom: 12 }}>
+                  {masteryIcons?.emblem_url && (
+                    <img
+                      src={masteryIcons.emblem_url}
+                      alt={activeMastery.name}
+                      className="tq2-mastery-emblem"
+                    />
+                  )}
+                  <div>
+                    <h3 className="card-title" style={{ marginBottom: 4 }}>
+                      {activeMastery.name} — {activeMastery.slogan}
+                    </h3>
+                    <p style={{ color: "var(--text-muted)", margin: 0 }}>
+                      {activeMastery.description}
+                    </p>
+                  </div>
+                </div>
 
                 <div className="panel-grid">
                   <div>
@@ -194,27 +369,39 @@ export function CodexPanel({ database, character }: Props) {
                             s.name.toLowerCase().includes(query) ||
                             s.description.toLowerCase().includes(query)
                         )
-                        .map((s) => (
-                          <div key={s.key} className="skill-row">
-                            <div className="skill-info">
-                              <div className="skill-name">{s.name}</div>
-                              <div className="skill-desc">{s.description}</div>
-                              {s.modifiers.length > 0 && (
-                                <div className="tag-cloud">
-                                  {s.modifiers.map((mod) => (
-                                    <span
-                                      key={mod.key}
-                                      className="tag-chip"
-                                      title={mod.description}
-                                    >
-                                      {mod.name}
-                                    </span>
-                                  ))}
-                                </div>
+                        .map((s) => {
+                          const iconUrl = masteryIcons?.skill_icons[s.key];
+                          return (
+                            <div key={s.key} className="skill-row">
+                              {iconUrl && (
+                                <img
+                                  src={iconUrl}
+                                  alt={s.name}
+                                  className="tq2-inspector-icon"
+                                />
                               )}
+                              <div className="skill-info">
+                                <div className="skill-name">{s.name}</div>
+                                <div className="skill-desc">
+                                  {formatSkillDescription(s.description)}
+                                </div>
+                                {s.modifiers.length > 0 && (
+                                  <div className="tag-cloud">
+                                    {s.modifiers.map((mod) => (
+                                      <span
+                                        key={mod.key}
+                                        className="tag-chip"
+                                        title={formatSkillDescription(mod.description)}
+                                      >
+                                        {mod.name}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                     </div>
                   </div>
 
@@ -230,27 +417,40 @@ export function CodexPanel({ database, character }: Props) {
                             s.name.toLowerCase().includes(query) ||
                             s.description.toLowerCase().includes(query)
                         )
-                        .map((s) => (
-                          <div key={s.key} className="skill-row">
-                            <div className="skill-info">
-                              <div className="skill-name">{s.name}</div>
-                              <div className="skill-desc">{s.description}</div>
-                              {s.modifiers.length > 0 && (
-                                <div className="tag-cloud">
-                                  {s.modifiers.map((feat) => (
-                                    <span
-                                      key={feat.key}
-                                      className="tag-chip"
-                                      title={feat.description}
-                                    >
-                                      {feat.name}
-                                    </span>
-                                  ))}
-                                </div>
+                        .map((s) => {
+                          const iconUrl = masteryIcons?.skill_icons[s.key];
+                          return (
+                            <div key={s.key} className="skill-row">
+                              {iconUrl && (
+                                <img
+                                  src={iconUrl}
+                                  alt={s.name}
+                                  className="tq2-inspector-icon"
+                                  style={{ borderRadius: "50%" }}
+                                />
                               )}
+                              <div className="skill-info">
+                                <div className="skill-name">{s.name}</div>
+                                <div className="skill-desc">
+                                  {formatSkillDescription(s.description)}
+                                </div>
+                                {s.modifiers.length > 0 && (
+                                  <div className="tag-cloud">
+                                    {s.modifiers.map((feat) => (
+                                      <span
+                                        key={feat.key}
+                                        className="tag-chip"
+                                        title={formatSkillDescription(feat.description)}
+                                      >
+                                        {feat.name}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                     </div>
                   </div>
                 </div>
@@ -320,11 +520,9 @@ export function CodexPanel({ database, character }: Props) {
           </div>
           <div className="item-grid">
             {filteredItems.slice(0, 160).map((it) => (
-              <button
+              <CodexItemCard
                 key={it.asset_path}
-                type="button"
-                className={`item-card ${it.is_unique ? "rarity-legendary" : "rarity-magic"}`}
-                style={{ textAlign: "left", cursor: "pointer" }}
+                item={it}
                 onClick={() =>
                   setPreview({
                     kind: "item",
@@ -334,15 +532,7 @@ export function CodexPanel({ database, character }: Props) {
                     badge: it.is_unique ? "Unique" : undefined,
                   })
                 }
-              >
-                <div className="item-slot-tag">
-                  <span>
-                    {it.category} · {it.sub_category}
-                  </span>
-                  {it.is_unique && <span style={{ color: "var(--gold-bright)" }}>Unique</span>}
-                </div>
-                <div className="item-name">{it.display_name}</div>
-              </button>
+              />
             ))}
           </div>
         </section>

@@ -56,12 +56,43 @@ fn verify_texture_decoding_for_skills_masteries_and_items() {
     // 4. Verify stitching the 399-tile Greece World Map (l_gr_p)
     let wm = load_or_build_greece_world_map(&archive).unwrap();
     println!(
-        "  Stitched Greece World Map: {}x{} ({} tiles decoded, {} chars PNG data URL)",
+        "  Stitched Greece World Map: {}x{} ({} tiles decoded, {} baked markers, {} chars PNG data URL)",
         wm.width,
         wm.height,
         wm.tiles_decoded,
+        wm.markers.len(),
         wm.image_data_url.len()
     );
     assert!(wm.tiles_decoded > 100);
+    assert!(wm.markers.len() >= 10, "Expected baked waypoint/shrine markers on l_gr_p");
     assert!(wm.image_data_url.starts_with("data:image/png;base64,"));
+}
+
+#[test]
+fn debug_missing_warfare_skill_icons() {
+    let Some(install_dir) = discover_install_dir() else {
+        return;
+    };
+    let archive = IoStoreArchive::open_from_install(&install_dir).unwrap();
+    let loc = tq2_core::LocalizationStore::load_from_install(&install_dir);
+    let db = tq2_core::ReferenceDatabase::load_from_install(&install_dir, &loc);
+    let idx = index_skill_and_mastery_icon_paths(&archive);
+
+    let wf = db.masteries.iter().find(|m| m.id == "warfare").unwrap();
+    let mut ok_count = 0usize;
+    let mut fail_count = 0usize;
+    for s in wf.actives.iter().chain(wf.passives.iter()) {
+        let is_p = s.kind == "passive";
+        let vp = resolve_skill_icon_path(&idx, "warfare", is_p, &s.key)
+            .or_else(|| tq2_core::resolve_skill_icon_from_ability_uasset(&archive, "warfare", &s.key));
+        let decoded = vp.as_deref().and_then(|p| decode_texture_to_data_url(&archive, p).ok());
+        if decoded.is_some() {
+            ok_count += 1;
+        } else {
+            fail_count += 1;
+            println!("  DECODE FAIL [{}] key='{}' name='{}' vp={vp:?}", s.kind, s.key, s.name);
+        }
+    }
+    println!("Warfare icon decode summary: {ok_count} OK, {fail_count} failed");
+    assert_eq!(fail_count, 0, "Expected 100% of Warfare skill icons to decode");
 }

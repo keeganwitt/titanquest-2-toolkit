@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { getMasteryIconBundle } from "../api";
+import { getCachedMasteryIconBundle, getMasteryIconBundle } from "../api";
+import { formatSkillDescription } from "../formatText";
 import type { CodexModifierEntry, MasteryIconBundle } from "../types";
 
 export interface TreeSkillNode {
@@ -43,7 +44,9 @@ export function SkillTreeCanvas({
   onChangeSkillRank,
   onToggleModifier,
 }: Props) {
-  const [bundle, setBundle] = useState<MasteryIconBundle | null>(null);
+  const [bundle, setBundle] = useState<MasteryIconBundle | null>(() =>
+    masteryId ? getCachedMasteryIconBundle(masteryId) : null
+  );
   const [treeKind, setTreeKind] = useState<"actives" | "passives">("actives");
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
@@ -54,6 +57,10 @@ export function SkillTreeCanvas({
     if (!masteryId) {
       setBundle(null);
       return;
+    }
+    const cached = getCachedMasteryIconBundle(masteryId);
+    if (cached) {
+      setBundle(cached);
     }
     let cancelled = false;
     void getMasteryIconBundle(masteryId, activeKeys, passiveKeys)
@@ -312,7 +319,7 @@ export function SkillTreeCanvas({
 
           {selectedNode.description && (
             <div className="skill-desc" style={{ marginTop: 8 }}>
-              {selectedNode.description}
+              {formatSkillDescription(selectedNode.description)}
             </div>
           )}
 
@@ -329,7 +336,7 @@ export function SkillTreeCanvas({
                       key={mod.key}
                       type="button"
                       className={`mod-chip ${active ? "active" : ""}`}
-                      title={mod.description}
+                      title={formatSkillDescription(mod.description)}
                       disabled={disabled || !onToggleModifier}
                       onClick={() => onToggleModifier?.(selectedNode, mod.key)}
                     >

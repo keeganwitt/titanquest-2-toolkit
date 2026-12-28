@@ -4,6 +4,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::iostore::IoStoreArchive;
 use crate::localization::{LocalizationStore, humanize_key};
 use crate::respec::{ALL_MASTERIES, clean_tq2_markup, combination_title_key};
 
@@ -103,7 +104,8 @@ struct JsonMetaClassEntry {
 
 impl ReferenceDatabase {
     pub fn load_from_install(install_dir: &Path, loc: &LocalizationStore) -> Self {
-        let masteries = build_masteries_codex(loc);
+        let mut masteries = build_masteries_codex(loc);
+        enrich_mastery_skill_formulas(install_dir, &mut masteries);
         let class_combinations = build_class_combinations(loc);
         let shrines_and_rituals = build_shrines_and_rituals(loc);
         let map_areas = build_map_areas(loc);
@@ -137,6 +139,161 @@ impl ReferenceDatabase {
             map_areas,
         }
     }
+}
+
+fn enrich_mastery_skill_formulas(install_dir: &Path, masteries: &mut [CodexMasteryEntry]) {
+    let Ok(archive) = IoStoreArchive::open_from_install(install_dir) else {
+        return;
+    };
+    let ability_assets = archive.find_paths_matching(|p| {
+        let lp = p.to_ascii_lowercase();
+        lp.contains("/data/abilities/player/masteries/")
+            && (lp.contains("/bp_bge_player_") || lp.contains("/bp_bga_player_"))
+            && lp.ends_with(".uasset")
+            && !lp.contains("_feat_")
+            && !lp.contains("/modifiers/")
+    });
+    if ability_assets.is_empty() {
+        return;
+    }
+
+    for mastery in masteries {
+        let m_low = mastery.id.to_ascii_lowercase();
+        let m_folder = format!("/{m_low}/");
+        for skill in mastery.actives.iter_mut().chain(mastery.passives.iter_mut()) {
+            if !skill.description.contains('{') {
+                continue;
+            }
+            let clean_key = skill.key.to_ascii_lowercase().replace('_', "");
+            let Some(vp) = ability_assets.iter().find(|p| {
+                let lp = p.to_ascii_lowercase();
+                let compact = lp.replace('_', "");
+                lp.contains(&m_folder) && compact.contains(&clean_key)
+            }) else {
+                continue;
+            };
+            let Ok(bytes) = archive.read_file_by_path(vp) else {
+                continue;
+            };
+            let formulas = extract_current_level_formulas(&bytes);
+            if formulas.is_empty() {
+                continue;
+            }
+            skill.description = substitute_skill_formulas(&skill.description, &formulas);
+        }
+    }
+}
+
+fn extract_current_level_formulas(bytes: &[u8]) -> BTreeMap<String, String> {
+    let mut seq: Vec<(usize, String)> = Vec::new();
+    let mut cur = String::new();
+    let mut start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        if (0x20..=0x7e).contains(&b) {
+            if cur.is_empty() {
+                start = i;
+            }
+            cur.push(b as char);
+        } else {
+            if cur.len() >= 3 {
+                seq.push((start, std::mem::take(&mut cur)));
+            } else {
+                cur.clear();
+            }
+        }
+    }
+    if cur.len() >= 3 {
+        seq.push((start, cur));
+    }
+
+    let mut out = BTreeMap::new();
+    for w in seq.windows(2) {
+        let (f_off, ref formula) = w[0];
+        let (p_off, ref param) = w[1];
+        if p_off.saturating_sub(f_off) > 120 {
+            continue;
+        }
+        if !formula.contains("CurrentLevel") || formula.contains("Owner.") {
+            continue;
+        }
+        if !param
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        if let Some(pretty) = format_linear_formula(formula) {
+            out.insert(param.clone(), pretty);
+        }
+    }
+    out
+}
+
+fn format_linear_formula(formula: &str) -> Option<String> {
+    let compact: String = formula.chars().filter(|c| !c.is_whitespace()).collect();
+    if let Some((a, b)) = compact.split_once('*') {
+        let coeff = if b == "CurrentLevel" {
+            a
+        } else if a == "CurrentLevel" {
+            b
+        } else {
+            return None;
+        };
+        if let Ok(num) = coeff.parse::<f64>() {
+            return Some(format!("{}/lv", trim_float(num)));
+        }
+    }
+    if let Some((base_s, rest)) = compact.split_once('+')
+        && let Ok(base) = base_s.parse::<f64>()
+        && let Some((a, b)) = rest.split_once('*')
+    {
+        let coeff = if b == "CurrentLevel" {
+            a
+        } else if a == "CurrentLevel" {
+            b
+        } else {
+            return None;
+        };
+        if let Ok(step) = coeff.parse::<f64>() {
+            return Some(format!("{} (+{}/lv)", trim_float(base), trim_float(step)));
+        }
+    }
+    None
+}
+
+fn trim_float(v: f64) -> String {
+    if (v.fract()).abs() < 1e-6 {
+        format!("{}", v.round() as i64)
+    } else {
+        format!("{:.2}", v)
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
+    }
+}
+
+fn substitute_skill_formulas(desc: &str, formulas: &BTreeMap<String, String>) -> String {
+    let mut out = desc.to_string();
+    for (param, val) in formulas {
+        let token = format!("{{{param}}}");
+        while let Some(pos) = out.find(&token) {
+            let mut end = pos + token.len();
+            if out[end..].starts_with('|')
+                && let Some(rp) = out[end..].find(')')
+            {
+                end += rp + 1;
+            }
+            let has_pct = out[end..].starts_with('%');
+            let replacement = if has_pct && val.ends_with("/lv") {
+                end += 1;
+                format!("{}%/lv", val.trim_end_matches("/lv"))
+            } else {
+                val.clone()
+            };
+            out.replace_range(pos..end, &replacement);
+        }
+    }
+    out
 }
 
 fn build_masteries_codex(loc: &LocalizationStore) -> Vec<CodexMasteryEntry> {
@@ -410,6 +567,16 @@ fn classify_json_meta_cache(
                     || asset_name.to_ascii_lowercase().contains("unique");
                 let (category, sub_category) = categorize_item_class(class_path, asset_path);
                 let display_name = resolve_codex_item_name(asset_name, loc);
+                // Embers of Night vendor slots have duplicate tier/index variants (00, 01, 02)
+                // for the same in-game reward item; keep one canonical entry per reward name.
+                if asset_path.to_ascii_lowercase().contains("/0_embers/")
+                    && items.iter().any(|existing| {
+                        existing.asset_path.to_ascii_lowercase().contains("/0_embers/")
+                            && existing.display_name == display_name
+                    })
+                {
+                    continue;
+                }
                 items.push(CodexItemEntry {
                     asset_path: asset_path.clone(),
                     asset_name: asset_name.to_string(),
@@ -435,6 +602,8 @@ fn categorize_item_class(class_path: &str, asset_path: &str) -> (&'static str, &
         ("Companion", "Pet")
     } else if lc.contains("quest") {
         ("Quest", "Quest Item")
+    } else if ap.contains("/0_embers/") {
+        ("Consumable", "Embers Reward")
     } else if lc.contains("consumable") || ap.contains("potion") {
         ("Consumable", "Consumable")
     } else if lc.contains("jewelry") || lc.contains("ring") || lc.contains("neck") {
@@ -485,6 +654,40 @@ fn categorize_item_class(class_path: &str, asset_path: &str) -> (&'static str, &
 }
 
 fn resolve_codex_item_name(asset_name: &str, loc: &LocalizationStore) -> String {
+    let lower = asset_name.to_ascii_lowercase();
+    if lower.starts_with("da_item_embers_tier") || lower.starts_with("da_lootbox_embers_tier") {
+        if lower.contains("_attribute_") {
+            return loc
+                .lookup_any_case_insensitive("vd_embers_reward_attribute_small_name")
+                .map(clean_tq2_markup)
+                .unwrap_or_else(|| "Attribute Phial".to_string());
+        }
+        if lower.contains("_active_") {
+            return loc
+                .lookup_any_case_insensitive("vd_embers_reward_active_small_name")
+                .map(clean_tq2_markup)
+                .unwrap_or_else(|| "Active Phial".to_string());
+        }
+        if lower.contains("_passive_") {
+            return loc
+                .lookup_any_case_insensitive("vd_embers_reward_passive_small_name")
+                .map(clean_tq2_markup)
+                .unwrap_or_else(|| "Passive Phial".to_string());
+        }
+        if lower.contains("_unique_") {
+            return loc
+                .lookup_any_case_insensitive("vd_embers_reward_unique_name")
+                .map(clean_tq2_markup)
+                .unwrap_or_else(|| "Mysterious Epic Chest".to_string());
+        }
+        if lower.contains("_charm_") {
+            return "Mysterious Charm Chest".to_string();
+        }
+        if lower.contains("_relic_") {
+            return "Mysterious Relic Chest".to_string();
+        }
+    }
+
     if let Some(found) = loc.lookup_any_case_insensitive(asset_name) {
         return clean_tq2_markup(found);
     }

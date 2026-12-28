@@ -256,9 +256,6 @@ export function CharacterSheetPanel({
           <span className="kv-label">Last Town Hub</span>
           <span className="kv-val">{character.last_town_hub ?? "Unknown"}</span>
 
-          <span className="kv-label">World Map Asset</span>
-          <span className="kv-val">{character.level_map_name ?? "Unknown"}</span>
-
           <span className="kv-label">Active Quest Buckets</span>
           <span className="kv-val">{character.active_quest_buckets}</span>
 
