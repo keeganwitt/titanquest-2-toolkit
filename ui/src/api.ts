@@ -192,8 +192,8 @@ export function listSoundtrack(): Promise<SoundtrackTrack[]> {
   return invoke<SoundtrackTrack[]>("list_soundtrack");
 }
 
-export function getSoundtrackAudio(trackIndex: number): Promise<string> {
-  return invoke<string>("get_soundtrack_audio", { trackIndex });
+export function getSoundtrackAudio(trackIndex: number): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("get_soundtrack_audio", { trackIndex });
 }
 
 export function exportSoundtrackTrack(

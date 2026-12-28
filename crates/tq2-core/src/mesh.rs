@@ -18,11 +18,13 @@ pub struct RenderMeshPart {
     pub uvs: Vec<f32>,
     pub indices: Vec<u32>,
     pub base_texture_url: Option<String>,
+    pub mask_texture_url: Option<String>,
     pub color: [f32; 3],
     pub roughness: f32,
     pub metalness: f32,
     pub offset: [f32; 3],
     pub rotation: [f32; 3],
+    pub quaternion: Option<[f32; 4]>,
     pub scale: [f32; 3],
 }
 
@@ -451,17 +453,22 @@ fn sample_palette_from_item_icon(
     }
 }
 
-fn decode_albedo_data_url(
+fn decode_material_textures(
     archive: &IoStoreArchive,
     tex_path: &str,
     item_asset: &str,
     is_unique: bool,
     is_weapon: bool,
-) -> Option<String> {
-    let mut decoded = decode_ue5_texture_from_archive(archive, tex_path, 512).ok()?;
+) -> (Option<String>, Option<String>) {
+    let Ok(mut decoded) = decode_ue5_texture_from_archive(archive, tex_path, 512) else {
+        return (None, None);
+    };
+
+    let mask_path = tex_path.replace("_a.uasset", "_mask.uasset");
+    let mask_tex = decode_ue5_texture_from_archive(archive, &mask_path, decoded.width).ok();
 
     // TQ2 armor/weapon *_a textures are low-chroma dyeable bases; tint using *_mask + *_id
-    // with real colors sampled from the item's own UE5-rendered Item_Icon_Rendering icon.
+    // with real colors sampled from the item's own archetype-matched Item_Icon_Rendering icon.
     let mut chroma_sum = 0u64;
     let mut sample_count = 0u64;
     for px in decoded.rgba.chunks_exact(4).step_by(7) {
@@ -474,9 +481,7 @@ fn decode_albedo_data_url(
 
     if avg_chroma < 28 {
         let id_path = tex_path.replace("_a.uasset", "_id.uasset");
-        let mask_path = tex_path.replace("_a.uasset", "_mask.uasset");
         let id_tex = decode_ue5_texture_from_archive(archive, &id_path, decoded.width).ok();
-        let mask_tex = decode_ue5_texture_from_archive(archive, &mask_path, decoded.width).ok();
         let palette = sample_palette_from_item_icon(archive, item_asset, is_unique, is_weapon);
         apply_greek_material_tint(
             &mut decoded.rgba,
@@ -488,9 +493,29 @@ fn decode_albedo_data_url(
         );
     }
 
-    let png = encode_rgba_to_png(decoded.width, decoded.height, &decoded.rgba).ok()?;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
-    Some(format!("data:image/png;base64,{b64}"))
+    let base_url = encode_rgba_to_png(decoded.width, decoded.height, &decoded.rgba)
+        .ok()
+        .map(|png| {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+            format!("data:image/png;base64,{b64}")
+        });
+
+    // Pack Three.js PBR ORM map (G = roughness, B = metalness) from UE5 *_mask.
+    let mask_url = mask_tex.and_then(|m| {
+        let mut orm = Vec::with_capacity(m.rgba.len());
+        for px in m.rgba.chunks_exact(4) {
+            let r_ok = ((f32::from(px[0]) - 110.0) / 80.0).clamp(0.0, 1.0);
+            let smooth = ((195.0 - f32::from(px[2])) / 55.0).clamp(0.0, 1.0);
+            let metalness = (r_ok * smooth * 0.85 * 255.0).round().clamp(0.0, 255.0) as u8;
+            let roughness = (f32::from(px[2]).clamp(70.0, 240.0)) as u8;
+            orm.extend_from_slice(&[255, roughness, metalness, 255]);
+        }
+        let png = encode_rgba_to_png(m.width, m.height, &orm).ok()?;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+        Some(format!("data:image/png;base64,{b64}"))
+    });
+
+    (base_url, mask_url)
 }
 
 fn apply_greek_material_tint(
@@ -642,36 +667,46 @@ pub fn build_character_render_scene(
     let body_loaded = archive
         .read_file_by_path(body_path)
         .ok()
-        .and_then(|raw| extract_ue5_mesh_lod0(&raw).ok())
-        .map(|g| (body_path, Some(body_tex), g))
+        .and_then(|raw| extract_ue5_mesh_lod0(&raw).ok().map(|g| (body_path, Some(body_tex), raw, g)))
         .or_else(|| {
             let fallback = "TQ2/Content/TQ2/Character/Human/Humanoid/Body/sk_humanoid_base.uasset";
             archive
                 .read_file_by_path(fallback)
                 .ok()
-                .and_then(|raw| extract_ue5_mesh_lod0(&raw).ok())
-                .map(|g| (fallback, None, g))
+                .and_then(|raw| extract_ue5_mesh_lod0(&raw).ok().map(|g| (fallback, None, raw, g)))
         });
 
     let has_armor = equipped_by_slot.contains_key("torso")
         || equipped_by_slot.contains_key("legs")
         || equipped_by_slot.contains_key("arms");
 
-    let mut right_palm = [if is_male { 0.61 } else { 0.54 }, 0.94, -0.02];
-    let mut left_palm = [if is_male { -0.61 } else { -0.54 }, 0.94, -0.02];
+    let mut right_hand = HandSocketTransform {
+        offset: [if is_male { -0.60 } else { -0.54 }, 0.95, 0.00],
+        quaternion: None,
+    };
+    let mut left_hand = HandSocketTransform {
+        offset: [if is_male { 0.60 } else { 0.54 }, 0.95, 0.00],
+        quaternion: None,
+    };
 
-    if let Some((vp, tex_opt, geom)) = body_loaded {
+    if let Some((vp, tex_opt, body_raw, geom)) = body_loaded {
         let body_scale = if has_armor {
             [0.982, 0.996, 0.982]
         } else {
             [1.0, 1.0, 1.0]
         };
-        let (rp, lp) = compute_palm_anchors(&geom.positions, body_scale);
-        right_palm = rp;
-        left_palm = lp;
+        if let Some((rh, lh)) = extract_hand_attach_transforms(&body_raw, body_scale) {
+            right_hand = rh;
+            left_hand = lh;
+        } else {
+            let (rp, lp) = compute_palm_anchors(&geom.positions, body_scale);
+            right_hand.offset = rp;
+            left_hand.offset = lp;
+        }
 
-        let base_texture_url =
-            tex_opt.and_then(|tp| decode_albedo_data_url(archive, tp, "", false, false));
+        let (base_texture_url, mask_texture_url) = tex_opt
+            .map(|tp| decode_material_textures(archive, tp, "", false, false))
+            .unwrap_or((None, None));
         parts.push(RenderMeshPart {
             id: "body".to_string(),
             slot: "body".to_string(),
@@ -680,11 +715,13 @@ pub fn build_character_render_scene(
             uvs: geom.uvs,
             indices: geom.indices,
             base_texture_url,
+            mask_texture_url,
             color: [0.64, 0.42, 0.30],
             roughness: 0.78,
             metalness: 0.02,
             offset: [0.0, 0.0, 0.0],
             rotation: [0.0, 0.0, 0.0],
+            quaternion: None,
             scale: body_scale,
         });
     }
@@ -693,6 +730,8 @@ pub fn build_character_render_scene(
         && let Ok(raw) = archive.read_file_by_path(underwear_path)
         && let Ok(geom) = extract_ue5_mesh_lod0(&raw)
     {
+        let (base_texture_url, mask_texture_url) =
+            decode_material_textures(archive, underwear_tex, "", false, false);
         parts.push(RenderMeshPart {
             id: "underwear".to_string(),
             slot: "underwear".to_string(),
@@ -700,12 +739,14 @@ pub fn build_character_render_scene(
             positions: geom.positions,
             uvs: geom.uvs,
             indices: geom.indices,
-            base_texture_url: decode_albedo_data_url(archive, underwear_tex, "", false, false),
+            base_texture_url,
+            mask_texture_url,
             color: [0.72, 0.66, 0.58],
             roughness: 0.82,
             metalness: 0.04,
             offset: [0.0, 0.0, 0.0],
             rotation: [0.0, 0.0, 0.0],
+            quaternion: None,
             scale: [1.0, 1.0, 1.0],
         });
     }
@@ -735,11 +776,13 @@ pub fn build_character_render_scene(
                 uvs: geom.uvs,
                 indices: geom.indices,
                 base_texture_url: None,
+                mask_texture_url: None,
                 color: [0.32, 0.16, 0.09],
                 roughness: 0.90,
                 metalness: 0.02,
                 offset: [0.0, 0.0, 0.0],
                 rotation: [0.0, 0.0, 0.0],
+                quaternion: None,
                 scale: [1.0, 1.0, 1.0],
             });
         }
@@ -756,11 +799,13 @@ pub fn build_character_render_scene(
                 uvs: geom.uvs,
                 indices: geom.indices,
                 base_texture_url: None,
+                mask_texture_url: None,
                 color: [0.28, 0.18, 0.13],
                 roughness: 0.84,
                 metalness: 0.04,
                 offset: [0.0, 0.0, 0.0],
                 rotation: [0.0, 0.0, 0.0],
+                quaternion: None,
                 scale: [1.0, 1.0, 1.0],
             });
         }
@@ -818,8 +863,9 @@ pub fn build_character_render_scene(
             continue;
         };
         let is_unique = item_asset.to_ascii_lowercase().contains("unique");
-        let tex_url = find_albedo_texture_for_mesh(archive, &vp)
-            .and_then(|tp| decode_albedo_data_url(archive, &tp, item_asset, is_unique, false));
+        let (base_texture_url, mask_texture_url) = find_albedo_texture_for_mesh(archive, &vp)
+            .map(|tp| decode_material_textures(archive, &tp, item_asset, is_unique, false))
+            .unwrap_or((None, None));
         parts.push(RenderMeshPart {
             id: slot_id.to_string(),
             slot: slot_id.to_string(),
@@ -827,23 +873,26 @@ pub fn build_character_render_scene(
             positions: geom.positions,
             uvs: geom.uvs,
             indices: geom.indices,
-            base_texture_url: tex_url,
+            base_texture_url,
+            mask_texture_url,
             color: fallback_color,
             roughness,
             metalness,
             offset: [0.0, 0.0, 0.0],
             rotation: [0.0, 0.0, 0.0],
+            quaternion: None,
             scale: [1.0, 1.0, 1.0],
         });
     }
 
-    // 3. Main Hand Weapon (UStaticMesh sm_*, assembling modular head+handle parts)
+    // 3. Main Hand Weapon (UStaticMesh sm_*, attached to HandAttach_R bone socket)
     if let Some(w1_asset) = equipped_by_slot.get("weapon1_main") {
         let is_unique = w1_asset.to_ascii_lowercase().contains("unique");
         let loaded = load_aligned_weapon_parts(archive, w1_asset);
         for (idx, (vp, geom)) in loaded.into_iter().enumerate() {
-            let tex_url = find_albedo_texture_for_mesh(archive, &vp)
-                .and_then(|tp| decode_albedo_data_url(archive, &tp, w1_asset, is_unique, true));
+            let (base_texture_url, mask_texture_url) = find_albedo_texture_for_mesh(archive, &vp)
+                .map(|tp| decode_material_textures(archive, &tp, w1_asset, is_unique, true))
+                .unwrap_or((None, None));
             parts.push(RenderMeshPart {
                 id: format!("weapon1_main_{idx}"),
                 slot: "weapon1_main".to_string(),
@@ -851,26 +900,28 @@ pub fn build_character_render_scene(
                 positions: geom.positions,
                 uvs: geom.uvs,
                 indices: geom.indices,
-                base_texture_url: tex_url,
+                base_texture_url,
+                mask_texture_url,
                 color: [0.58, 0.60, 0.64],
                 roughness: 0.36,
                 metalness: 0.68,
-                offset: [right_palm[0], right_palm[1], right_palm[2] - 0.02],
-                // Local -Z faces camera after heroGroup PI Y-rotation; tilt weapon forward into grip.
-                rotation: [-0.32, 0.18, -0.18],
+                offset: right_hand.offset,
+                rotation: [-0.32, 0.18, 0.18],
+                quaternion: right_hand.quaternion,
                 scale: [1.0, 1.0, 1.0],
             });
         }
     }
 
-    // 4. Offhand Weapon / Shield (UStaticMesh sm_*)
+    // 4. Offhand Weapon / Shield (UStaticMesh sm_*, attached to HandAttach_L bone socket)
     if let Some(w2_asset) = equipped_by_slot.get("weapon1_off") {
         let is_shield = w2_asset.to_ascii_lowercase().contains("shield");
         let is_unique = w2_asset.to_ascii_lowercase().contains("unique");
         let loaded = load_aligned_weapon_parts(archive, w2_asset);
         for (idx, (vp, geom)) in loaded.into_iter().enumerate() {
-            let tex_url = find_albedo_texture_for_mesh(archive, &vp)
-                .and_then(|tp| decode_albedo_data_url(archive, &tp, w2_asset, is_unique, !is_shield));
+            let (base_texture_url, mask_texture_url) = find_albedo_texture_for_mesh(archive, &vp)
+                .map(|tp| decode_material_textures(archive, &tp, w2_asset, is_unique, !is_shield))
+                .unwrap_or((None, None));
             parts.push(RenderMeshPart {
                 id: format!("weapon1_off_{idx}"),
                 slot: "weapon1_off".to_string(),
@@ -878,7 +929,8 @@ pub fn build_character_render_scene(
                 positions: geom.positions,
                 uvs: geom.uvs,
                 indices: geom.indices,
-                base_texture_url: tex_url,
+                base_texture_url,
+                mask_texture_url,
                 color: if is_shield {
                     [0.72, 0.58, 0.34]
                 } else {
@@ -887,15 +939,20 @@ pub fn build_character_render_scene(
                 roughness: 0.38,
                 metalness: 0.64,
                 offset: if is_shield {
-                    [left_palm[0] - 0.04, left_palm[1] + 0.06, left_palm[2] - 0.05]
+                    [
+                        left_hand.offset[0] + 0.04,
+                        left_hand.offset[1] + 0.05,
+                        left_hand.offset[2] - 0.04,
+                    ]
                 } else {
-                    [left_palm[0], left_palm[1], left_palm[2] - 0.02]
+                    left_hand.offset
                 },
                 rotation: if is_shield {
-                    [0.0, -0.35, 0.0]
+                    [0.0, 0.35, 0.0]
                 } else {
-                    [-0.32, -0.18, 0.18]
+                    [-0.32, -0.18, -0.18]
                 },
+                quaternion: if is_shield { None } else { left_hand.quaternion },
                 scale: [1.0, 1.0, 1.0],
             });
         }
@@ -917,8 +974,9 @@ pub fn build_asset_preview_scene(
             && let Ok(raw) = archive.read_file_by_path(&vp)
             && let Ok(geom) = extract_ue5_mesh_lod0(&raw)
         {
-            let tex_url = find_albedo_texture_for_mesh(archive, &vp)
-                .and_then(|tp| decode_albedo_data_url(archive, &tp, "", false, false));
+            let (base_texture_url, mask_texture_url) = find_albedo_texture_for_mesh(archive, &vp)
+                .map(|tp| decode_material_textures(archive, &tp, "", false, false))
+                .unwrap_or((None, None));
             parts.push(RenderMeshPart {
                 id: "creature_0".to_string(),
                 slot: "creature".to_string(),
@@ -926,12 +984,14 @@ pub fn build_asset_preview_scene(
                 positions: geom.positions,
                 uvs: geom.uvs,
                 indices: geom.indices,
-                base_texture_url: tex_url,
+                base_texture_url,
+                mask_texture_url,
                 color: [0.68, 0.62, 0.54],
                 roughness: 0.72,
                 metalness: 0.14,
                 offset: [0.0, 0.0, 0.0],
                 rotation: [0.0, 0.0, 0.0],
+                quaternion: None,
                 scale: [1.0, 1.0, 1.0],
             });
         }
@@ -949,8 +1009,9 @@ pub fn build_asset_preview_scene(
             .into_iter()
             .enumerate()
         {
-            let tex_url = find_albedo_texture_for_mesh(archive, &vp)
-                .and_then(|tp| decode_albedo_data_url(archive, &tp, asset_path, is_unique, !is_shield));
+            let (base_texture_url, mask_texture_url) = find_albedo_texture_for_mesh(archive, &vp)
+                .map(|tp| decode_material_textures(archive, &tp, asset_path, is_unique, !is_shield))
+                .unwrap_or((None, None));
             parts.push(RenderMeshPart {
                 id: format!("item_{idx}"),
                 slot: "item".to_string(),
@@ -958,12 +1019,14 @@ pub fn build_asset_preview_scene(
                 positions: geom.positions,
                 uvs: geom.uvs,
                 indices: geom.indices,
-                base_texture_url: tex_url,
+                base_texture_url,
+                mask_texture_url,
                 color: [0.68, 0.70, 0.74],
                 roughness: 0.36,
                 metalness: 0.64,
                 offset: [0.0, 0.0, 0.0],
                 rotation: [0.0, 0.0, 0.0],
+                quaternion: None,
                 scale: [1.0, 1.0, 1.0],
             });
         }
@@ -987,8 +1050,9 @@ pub fn build_asset_preview_scene(
                 extract_ue5_mesh_lod0(&raw)
             })
         {
-            let tex_url = find_albedo_texture_for_mesh(archive, &vp)
-                .and_then(|tp| decode_albedo_data_url(archive, &tp, asset_path, is_unique, false));
+            let (base_texture_url, mask_texture_url) = find_albedo_texture_for_mesh(archive, &vp)
+                .map(|tp| decode_material_textures(archive, &tp, asset_path, is_unique, false))
+                .unwrap_or((None, None));
             parts.push(RenderMeshPart {
                 id: "item_0".to_string(),
                 slot: slot_id.to_string(),
@@ -996,12 +1060,14 @@ pub fn build_asset_preview_scene(
                 positions: geom.positions,
                 uvs: geom.uvs,
                 indices: geom.indices,
-                base_texture_url: tex_url,
+                base_texture_url,
+                mask_texture_url,
                 color: [0.68, 0.64, 0.56],
                 roughness: 0.52,
                 metalness: 0.45,
                 offset: [0.0, 0.0, 0.0],
                 rotation: [0.0, 0.0, 0.0],
+                quaternion: None,
                 scale: [1.0, 1.0, 1.0],
             });
         }
@@ -1141,6 +1207,206 @@ fn resolve_armor_mesh(
         })
 }
 
+struct HandSocketTransform {
+    offset: [f32; 3],
+    quaternion: Option<[f32; 4]>,
+}
+
+fn parse_zen_name_map(bytes: &[u8]) -> Vec<String> {
+    for off in (16..512.min(bytes.len().saturating_sub(24))).step_by(4) {
+        let num_names = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()) as usize;
+        let num_bytes = u32::from_le_bytes(bytes[off + 4..off + 8].try_into().unwrap()) as usize;
+        let hash_alg = u64::from_le_bytes(bytes[off + 8..off + 16].try_into().unwrap());
+        if !(2..=50_000).contains(&num_names) || !(4..=2_000_000).contains(&num_bytes) {
+            continue;
+        }
+        if hash_alg != 0x0000_0000_C164_0000 && hash_alg != 0 {
+            continue;
+        }
+        let headers_off = off + 16 + num_names * 8;
+        let strings_off = headers_off + num_names * 2;
+        if strings_off + num_bytes > bytes.len() {
+            continue;
+        }
+        let mut names = Vec::with_capacity(num_names);
+        let mut str_cur = strings_off;
+        let mut ok = true;
+        for k in 0..num_names {
+            let h0 = bytes[headers_off + k * 2];
+            let h1 = bytes[headers_off + k * 2 + 1];
+            let is_utf16 = (h0 & 0x80) != 0;
+            let len = (((h0 & 0x7F) as usize) << 8) | (h1 as usize);
+            if is_utf16 {
+                str_cur += str_cur & 1;
+                let byte_len = len * 2;
+                if str_cur + byte_len > strings_off + num_bytes {
+                    ok = false;
+                    break;
+                }
+                let u16s: Vec<u16> = bytes[str_cur..str_cur + byte_len]
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect();
+                names.push(String::from_utf16_lossy(&u16s));
+                str_cur += byte_len;
+            } else {
+                if str_cur + len > strings_off + num_bytes {
+                    ok = false;
+                    break;
+                }
+                names.push(String::from_utf8_lossy(&bytes[str_cur..str_cur + len]).into_owned());
+                str_cur += len;
+            }
+        }
+        if ok && str_cur == strings_off + num_bytes {
+            return names;
+        }
+    }
+    Vec::new()
+}
+
+fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+fn quat_rotate_vec(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
+    let ux = q[1] * v[2] - q[2] * v[1];
+    let uy = q[2] * v[0] - q[0] * v[2];
+    let uz = q[0] * v[1] - q[1] * v[0];
+    let uux = q[1] * uz - q[2] * uy;
+    let uuy = q[2] * ux - q[0] * uz;
+    let uuz = q[0] * uy - q[1] * ux;
+    [
+        v[0] + 2.0 * (q[3] * ux + uux),
+        v[1] + 2.0 * (q[3] * uy + uuy),
+        v[2] + 2.0 * (q[3] * uz + uuz),
+    ]
+}
+
+fn extract_hand_attach_transforms(
+    bytes: &[u8],
+    scale: [f32; 3],
+) -> Option<(HandSocketTransform, HandSocketTransform)> {
+    let names = parse_zen_name_map(bytes);
+    if names.is_empty() {
+        return None;
+    }
+
+    for i in 0..bytes.len().saturating_sub(256) {
+        let count = u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap()) as usize;
+        if !(40..=300).contains(&count) {
+            continue;
+        }
+        let bone_info_end = i + 4 + count * 12;
+        if bone_info_end + 4 > bytes.len() {
+            continue;
+        }
+        let pose_count =
+            u32::from_le_bytes(bytes[bone_info_end..bone_info_end + 4].try_into().unwrap())
+                as usize;
+        if pose_count != count {
+            continue;
+        }
+        let root_parent = i32::from_le_bytes(bytes[i + 4 + 8..i + 4 + 12].try_into().unwrap());
+        if root_parent != -1 {
+            continue;
+        }
+        let mut valid = true;
+        for k in 1..count {
+            let p = i32::from_le_bytes(
+                bytes[i + 4 + k * 12 + 8..i + 4 + k * 12 + 12]
+                    .try_into()
+                    .unwrap(),
+            );
+            if p < 0 || (p as usize) >= k {
+                valid = false;
+                break;
+            }
+        }
+        if !valid {
+            continue;
+        }
+        let pose_start = bone_info_end + 4;
+        if pose_start + count * 80 > bytes.len() {
+            continue;
+        }
+
+        let mut world_q = vec![[0.0f64, 0.0, 0.0, 1.0]; count];
+        let mut world_t = vec![[0.0f64; 3]; count];
+        let mut right_hand: Option<HandSocketTransform> = None;
+        let mut left_hand: Option<HandSocketTransform> = None;
+
+        for k in 0..count {
+            let ni =
+                u32::from_le_bytes(bytes[i + 4 + k * 12..i + 4 + k * 12 + 4].try_into().unwrap())
+                    as usize;
+            let pi = i32::from_le_bytes(
+                bytes[i + 4 + k * 12 + 8..i + 4 + k * 12 + 12]
+                    .try_into()
+                    .unwrap(),
+            );
+            let po = pose_start + k * 80;
+            let lq = [
+                f64::from_le_bytes(bytes[po..po + 8].try_into().unwrap()),
+                f64::from_le_bytes(bytes[po + 8..po + 16].try_into().unwrap()),
+                f64::from_le_bytes(bytes[po + 16..po + 24].try_into().unwrap()),
+                f64::from_le_bytes(bytes[po + 24..po + 32].try_into().unwrap()),
+            ];
+            let lt = [
+                f64::from_le_bytes(bytes[po + 32..po + 40].try_into().unwrap()),
+                f64::from_le_bytes(bytes[po + 40..po + 48].try_into().unwrap()),
+                f64::from_le_bytes(bytes[po + 48..po + 56].try_into().unwrap()),
+            ];
+            if pi < 0 {
+                world_q[k] = lq;
+                world_t[k] = lt;
+            } else {
+                let p = pi as usize;
+                let rot_lt = quat_rotate_vec(world_q[p], lt);
+                world_t[k] = [
+                    world_t[p][0] + rot_lt[0],
+                    world_t[p][1] + rot_lt[1],
+                    world_t[p][2] + rot_lt[2],
+                ];
+                world_q[k] = quat_mul(world_q[p], lq);
+            }
+
+            let Some(bname) = names.get(ni) else {
+                continue;
+            };
+            if bname == "HandAttach_R" || bname == "HandAttach_L" {
+                let offset = [
+                    (world_t[k][0] * 0.01) as f32 * scale[0],
+                    (world_t[k][2] * 0.01) as f32 * scale[1],
+                    (-world_t[k][1] * 0.01) as f32 * scale[2],
+                ];
+                // Conjugate UE5 Z-up quaternion into Three.js Y-up (x, z, -y) coordinate frame.
+                let q = world_q[k];
+                let q_three = [q[0] as f32, q[2] as f32, -q[1] as f32, q[3] as f32];
+                let tr = HandSocketTransform {
+                    offset,
+                    quaternion: Some(q_three),
+                };
+                if bname == "HandAttach_R" {
+                    right_hand = Some(tr);
+                } else {
+                    left_hand = Some(tr);
+                }
+            }
+        }
+
+        if let (Some(rh), Some(lh)) = (right_hand, left_hand) {
+            return Some((rh, lh));
+        }
+    }
+    None
+}
+
 fn compute_palm_anchors(positions: &[f32], scale: [f32; 3]) -> ([f32; 3], [f32; 3]) {
     let mut max_x = f32::MIN;
     let mut min_x = f32::MAX;
@@ -1173,9 +1439,9 @@ fn compute_palm_anchors(positions: &[f32], scale: [f32; 3]) -> ([f32; 3], [f32; 
         }
     };
 
-    // Sample vertices 5–11 cm inward from each fingertip to locate the palm center.
-    let right = avg_band(max_x - 0.11, max_x - 0.05, [0.60, 0.94, -0.02]);
-    let left = avg_band(min_x + 0.05, min_x + 0.11, [-0.60, 0.94, -0.02]);
+    // Character faces -Z before heroGroup PI rotation: anatomical right hand is -X, left is +X.
+    let right = avg_band(min_x + 0.05, min_x + 0.11, [-0.60, 0.95, 0.00]);
+    let left = avg_band(max_x - 0.11, max_x - 0.05, [0.60, 0.95, 0.00]);
     (right, left)
 }
 

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { getAsset3DPreview, getCharacter3DScene } from "../api";
 import type { CharacterRenderScene } from "../types";
 
@@ -18,6 +19,8 @@ interface Props {
   onPickInstallDir?: () => void;
 }
 
+const EXPERIMENTAL_3D_KEY = "tq2_experimental_3d";
+
 export function Character3DViewer({
   equippedBySlot = {},
   isMale = true,
@@ -30,6 +33,14 @@ export function Character3DViewer({
   onPickInstallDir,
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const [experimental3D, setExperimental3D] = useState<boolean>(() => {
+    if (previewAsset) return true;
+    try {
+      return localStorage.getItem(EXPERIMENTAL_3D_KEY) === "true";
+    } catch {
+      return false;
+    }
+  });
   const [sceneData, setSceneData] = useState<CharacterRenderScene | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -38,6 +49,19 @@ export function Character3DViewer({
   const autoRotateRef = useRef(!embedded);
   const resetViewRef = useRef<(() => void) | null>(null);
   const nudgeYawRef = useRef<((delta: number) => void) | null>(null);
+
+  const show3D = Boolean(previewAsset) || experimental3D;
+
+  const setExperimental3DMode = (enabled: boolean) => {
+    setExperimental3D(enabled);
+    if (!previewAsset) {
+      try {
+        localStorage.setItem(EXPERIMENTAL_3D_KEY, enabled ? "true" : "false");
+      } catch {
+        // Ignore storage restrictions.
+      }
+    }
+  };
 
   useEffect(() => {
     autoRotateRef.current = autoRotate;
@@ -52,6 +76,12 @@ export function Character3DViewer({
   );
 
   useEffect(() => {
+    if (!show3D) {
+      setLoading(false);
+      setError(null);
+      setWebglError(null);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -76,7 +106,7 @@ export function Character3DViewer({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [equipKey, isMale]);
+  }, [equipKey, isMale, show3D]);
 
   const hasRenderableMesh = Boolean(sceneData && sceneData.parts.length > 0);
   const fallbackReason =
@@ -88,7 +118,7 @@ export function Character3DViewer({
 
   useEffect(() => {
     const mount = containerRef.current;
-    if (!mount || !sceneData || sceneData.parts.length === 0) return;
+    if (!show3D || !mount || !sceneData || sceneData.parts.length === 0) return;
 
     const minW = embedded ? 180 : 280;
     const minH = embedded ? 260 : 340;
@@ -114,24 +144,32 @@ export function Character3DViewer({
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(34, width / height, 0.05, 60);
 
-    scene.add(new THREE.AmbientLight(0xffffff, 0.62));
-    scene.add(new THREE.HemisphereLight(0xfff4e4, 0x24344a, 0.68));
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const roomEnv = new RoomEnvironment();
+    const envTarget = pmrem.fromScene(roomEnv, 0.04);
+    scene.environment = envTarget.texture;
+    scene.environmentIntensity = 0.72;
+    roomEnv.dispose();
+    pmrem.dispose();
 
-    const keyLight = new THREE.DirectionalLight(0xfff1dc, 1.25);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.42));
+    scene.add(new THREE.HemisphereLight(0xfff4e4, 0x24344a, 0.52));
+
+    const keyLight = new THREE.DirectionalLight(0xfff1dc, 1.35);
     keyLight.position.set(2.8, 5.0, 4.5);
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0xa8d4f0, 0.55);
+    const rimLight = new THREE.DirectionalLight(0xa8d4f0, 0.6);
     rimLight.position.set(-3.5, 3.2, -3.5);
     scene.add(rimLight);
 
-    const fillLight = new THREE.DirectionalLight(0xffe0c0, 0.62);
+    const fillLight = new THREE.DirectionalLight(0xffe0c0, 0.55);
     fillLight.position.set(-2.6, 2.0, 3.6);
     scene.add(fillLight);
 
     const heroGroup = new THREE.Group();
     const loader = new THREE.TextureLoader();
-    const disposables: Array<{ dispose: () => void }> = [];
+    const disposables: Array<{ dispose: () => void }> = [envTarget];
 
     for (const part of sceneData.parts) {
       if (part.positions.length === 0 || part.indices.length === 0) continue;
@@ -156,10 +194,23 @@ export function Character3DViewer({
         map.wrapT = THREE.RepeatWrapping;
         disposables.push(map);
 
-        // Lambert avoids plastic Fresnel glare over UE5's baked albedo textures.
-        mat = new THREE.MeshLambertMaterial({
+        let ormMap: THREE.Texture | undefined;
+        if (part.mask_texture_url) {
+          ormMap = loader.load(part.mask_texture_url);
+          ormMap.colorSpace = THREE.NoColorSpace;
+          ormMap.flipY = false;
+          ormMap.wrapS = THREE.RepeatWrapping;
+          ormMap.wrapT = THREE.RepeatWrapping;
+          disposables.push(ormMap);
+        }
+
+        mat = new THREE.MeshStandardMaterial({
           color: 0xffffff,
           map,
+          roughnessMap: ormMap,
+          metalnessMap: ormMap,
+          roughness: ormMap ? 1.0 : part.roughness,
+          metalness: ormMap ? 1.0 : part.metalness,
           side: THREE.DoubleSide,
         });
       } else {
@@ -174,7 +225,16 @@ export function Character3DViewer({
 
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(part.offset[0], part.offset[1], part.offset[2]);
-      mesh.rotation.set(part.rotation[0], part.rotation[1], part.rotation[2]);
+      if (part.quaternion) {
+        mesh.quaternion.set(
+          part.quaternion[0],
+          part.quaternion[1],
+          part.quaternion[2],
+          part.quaternion[3]
+        );
+      } else {
+        mesh.rotation.set(part.rotation[0], part.rotation[1], part.rotation[2]);
+      }
       mesh.scale.set(part.scale[0], part.scale[1], part.scale[2]);
       heroGroup.add(mesh);
     }
@@ -304,7 +364,34 @@ export function Character3DViewer({
       for (const d of disposables) d.dispose();
       renderer.dispose();
     };
-  }, [sceneData, embedded]);
+  }, [sceneData, embedded, show3D]);
+
+  if (!show3D) {
+    return (
+      <div className={`tq2-3d-wrap tq2-3d-fallback ${embedded ? "embedded" : ""}`}>
+        <img
+          src={portraitUrl || "/icon.png"}
+          alt={fallbackTitle ?? "Hero Portrait"}
+          className="tq2-3d-fallback-portrait"
+        />
+        <div className="tq2-3d-fallback-title">
+          {fallbackTitle ?? "Hero"}
+        </div>
+        {fallbackSubtitle && (
+          <div className="tq2-3d-fallback-sub">{fallbackSubtitle}</div>
+        )}
+        <button
+          type="button"
+          className="tq2-mini-btn"
+          style={{ marginTop: 8 }}
+          title="Experimental UE5 3D preview — colors and weapon angles may not match in-game"
+          onClick={() => setExperimental3DMode(true)}
+        >
+          3D Preview (Experimental)
+        </button>
+      </div>
+    );
+  }
 
   if (fallbackReason && !loading) {
     return (
@@ -323,6 +410,16 @@ export function Character3DViewer({
         <div className="tq2-3d-fallback-note" title={fallbackReason}>
           3D preview unavailable
         </div>
+        {!previewAsset && (
+          <button
+            type="button"
+            className="tq2-mini-btn"
+            style={{ marginTop: 6 }}
+            onClick={() => setExperimental3DMode(false)}
+          >
+            Use Portrait
+          </button>
+        )}
         {onPickInstallDir && (
           <button
             type="button"
@@ -344,11 +441,21 @@ export function Character3DViewer({
         className="tq2-3d-canvas"
         style={{ visibility: loading || !hasRenderableMesh ? "hidden" : "visible" }}
       />
-      {loading && <div className="tq2-3d-overlay">Loading 3D character…</div>}
+      {loading && <div className="tq2-3d-overlay">Loading 3D preview (experimental)…</div>}
 
       {hasRenderableMesh && !loading && (
         <>
           <div className="tq2-3d-top-controls">
+            {!previewAsset && (
+              <button
+                type="button"
+                className="tq2-mini-btn"
+                title="Switch back to hero portrait"
+                onClick={() => setExperimental3DMode(false)}
+              >
+                Portrait
+              </button>
+            )}
             <button
               type="button"
               className="tq2-mini-btn"
@@ -388,7 +495,7 @@ export function Character3DViewer({
 
       {!embedded && (
         <div className="tq2-3d-caption">
-          <span>{label ?? "Drag to rotate · Scroll to zoom"}</span>
+          <span>{label ?? "Experimental 3D · Drag to rotate · Scroll to zoom"}</span>
           {sceneData && <span>{sceneData.parts.length} meshes</span>}
         </div>
       )}

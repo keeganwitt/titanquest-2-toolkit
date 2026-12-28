@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { CharacterDetail, CharacterEdits } from "../types";
 
 interface Props {
@@ -82,6 +82,133 @@ function StatStepper({
         </button>
       </div>
     </>
+  );
+}
+
+function humanizeTagSegment(segment: string): string {
+  return segment
+    .replace(/([a-z])([A-Z0-9])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/_/g, " ")
+    .trim()
+    .split(/\s+/)
+    .map((word) => {
+      if (word.length <= 2 && /^[a-z]+$/i.test(word)) {
+        return word.toUpperCase();
+      }
+      return word.charAt(0).toUpperCase() + word.slice(1);
+    })
+    .join(" ");
+}
+
+function formatGameplayTag(
+  raw: string,
+  kind: "waypoint" | "reward"
+): { group: string; label: string } {
+  const stripped =
+    kind === "waypoint"
+      ? raw.replace(/^TQ2Location\./i, "")
+      : raw.replace(/^TQ2Reward\.(?:Id\.)?/i, "");
+  const parts = stripped.split(".").filter(Boolean).map(humanizeTagSegment);
+  if (parts.length === 0) {
+    return { group: "", label: raw };
+  }
+  if (parts.length === 1) {
+    return { group: "", label: parts[0] };
+  }
+  return {
+    group: parts.slice(0, -1).join(" · "),
+    label: parts[parts.length - 1],
+  };
+}
+
+function CollapsibleProgressList({
+  title,
+  emptyLabel,
+  items,
+  kind,
+}: {
+  title: string;
+  emptyLabel: string;
+  items: string[];
+  kind: "waypoint" | "reward";
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+
+  const parsed = useMemo(
+    () =>
+      items.map((raw) => ({
+        raw,
+        ...formatGameplayTag(raw, kind),
+      })),
+    [items, kind]
+  );
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return parsed;
+    return parsed.filter(
+      (item) =>
+        item.label.toLowerCase().includes(q) ||
+        item.group.toLowerCase().includes(q) ||
+        item.raw.toLowerCase().includes(q)
+    );
+  }, [parsed, query]);
+
+  return (
+    <div className="progress-accordion">
+      <button
+        type="button"
+        className="progress-accordion-toggle"
+        disabled={items.length === 0}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <span className="progress-accordion-title">{title}</span>
+        <span className="progress-accordion-meta">
+          <span className="pill">{items.length}</span>
+          {items.length > 0 && (
+            <span className="progress-accordion-caret">{open ? "Hide" : "Show"}</span>
+          )}
+        </span>
+      </button>
+
+      {items.length === 0 && (
+        <div className="progress-accordion-empty">{emptyLabel}</div>
+      )}
+
+      {open && items.length > 0 && (
+        <div className="progress-accordion-body">
+          {items.length > 5 && (
+            <input
+              type="search"
+              className="progress-accordion-filter"
+              placeholder={`Filter ${title.toLowerCase()}…`}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          )}
+          <div className="progress-accordion-list">
+            {filtered.length === 0 ? (
+              <div className="progress-accordion-empty">No matching entries.</div>
+            ) : (
+              filtered.map((item) => (
+                <div
+                  key={item.raw}
+                  className="progress-accordion-row"
+                  title={item.raw}
+                >
+                  <span className="progress-accordion-label">{item.label}</span>
+                  {item.group && (
+                    <span className="progress-accordion-group">{item.group}</span>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -265,39 +392,19 @@ export function CharacterSheetPanel({
           </span>
         </div>
 
-        <div className="card-header" style={{ marginTop: 18 }}>
-          <h3 className="card-title">
-            Discovered Waypoints ({character.waypoints.length})
-          </h3>
-        </div>
-        <div className="tag-cloud">
-          {character.waypoints.length === 0 ? (
-            <span className="kv-label">No waypoints discovered yet.</span>
-          ) : (
-            character.waypoints.map((wp) => (
-              <span key={wp} className="tag-chip">
-                {wp}
-              </span>
-            ))
-          )}
-        </div>
+        <CollapsibleProgressList
+          title="Discovered Waypoints"
+          emptyLabel="No waypoints discovered yet."
+          items={character.waypoints}
+          kind="waypoint"
+        />
 
-        <div className="card-header" style={{ marginTop: 18 }}>
-          <h3 className="card-title">
-            Obtained Rewards ({character.obtained_rewards.length})
-          </h3>
-        </div>
-        <div className="tag-cloud">
-          {character.obtained_rewards.length === 0 ? (
-            <span className="kv-label">None recorded.</span>
-          ) : (
-            character.obtained_rewards.map((rw) => (
-              <span key={rw} className="tag-chip">
-                {rw}
-              </span>
-            ))
-          )}
-        </div>
+        <CollapsibleProgressList
+          title="Obtained Rewards"
+          emptyLabel="None recorded."
+          items={character.obtained_rewards}
+          kind="reward"
+        />
       </section>
     </div>
   );

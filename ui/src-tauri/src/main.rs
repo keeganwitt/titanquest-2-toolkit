@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use base64::Engine;
@@ -14,26 +14,93 @@ use tq2_core::{
     IoStoreArchive, LocalizationStore, ManifestVerification, ReferenceDatabase, RespecRequest,
     SharedBuild, SharedCaravanSummary, SoundtrackTrack, TransferResult, WorldMapPayload,
     apply_respec_with_backup, build_asset_preview_scene, build_character_render_scene,
-    build_input_from_character,
-    calculate_build, decode_build_share_code, decode_texture_to_data_url,
-    delete_inventory_item_with_backup, detect_running_tq2_process, discover_environment,
-    encode_build_share_code, extract_soundtrack_ogg, index_skill_and_mastery_icon_paths,
-    list_soundtrack_tracks, load_character_detail, load_character_list_item,
-    load_detailed_masteries, load_or_build_greece_world_map, load_shared_caravan,
-    resolve_item_icon_path, resolve_mastery_emblem_path, resolve_skill_icon_from_ability_uasset,
-    resolve_skill_icon_path, scan_characters,
-    transfer_item_between_characters, verify_saving_manifest,
+    build_input_from_character, calculate_build, decode_build_share_code,
+    decode_ue5_texture_uasset, delete_inventory_item_with_backup, detect_running_tq2_process,
+    discover_environment, encode_build_share_code, encode_rgba_to_png, extract_soundtrack_ogg,
+    index_skill_and_mastery_icon_paths, list_soundtrack_tracks, load_character_detail,
+    load_character_list_item, load_detailed_masteries, load_or_build_greece_world_map,
+    load_shared_caravan, resolve_item_icon_path, resolve_mastery_emblem_path,
+    resolve_skill_icon_from_ability_uasset, resolve_skill_icon_path, scan_characters,
+    sha256_bytes, transfer_item_between_characters, verify_saving_manifest,
+    worldmap::worldmap_cache_dir,
 };
+
+const MAX_3D_SCENE_CACHE_ENTRIES: usize = 32;
+
+fn sanitize_cache_version(game_version: Option<&str>) -> String {
+    game_version
+        .map(|v| {
+            v.chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect::<String>()
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+fn icon_disk_cache_dir(game_version: Option<&str>) -> PathBuf {
+    worldmap_cache_dir()
+        .join("icons")
+        .join(sanitize_cache_version(game_version))
+}
+
+fn soundtrack_disk_cache_dir(game_version: Option<&str>) -> PathBuf {
+    worldmap_cache_dir()
+        .join("soundtrack")
+        .join(sanitize_cache_version(game_version))
+}
+
+fn load_or_decode_icon_data_url(
+    archive: &IoStoreArchive,
+    disk_dir: &Path,
+    virtual_path: &str,
+) -> Option<String> {
+    let hash = sha256_bytes(virtual_path.as_bytes());
+    let cache_path = disk_dir.join(format!("{}.png", &hash[..24]));
+
+    if let Ok(png_bytes) = fs::read(&cache_path)
+        && !png_bytes.is_empty()
+    {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+        return Some(format!("data:image/png;base64,{b64}"));
+    }
+
+    let raw = archive.read_file_by_path(virtual_path).ok()?;
+    let decoded = decode_ue5_texture_uasset(&raw).ok()?;
+    let png = encode_rgba_to_png(decoded.width, decoded.height, &decoded.rgba).ok()?;
+
+    if fs::create_dir_all(disk_dir).is_ok() {
+        let tid = format!("{:?}", std::thread::current().id())
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect::<String>();
+        let tmp_path = disk_dir.join(format!("{}.{tid}.tmp", &hash[..24]));
+        if fs::write(&tmp_path, &png).is_ok() {
+            if fs::rename(&tmp_path, &cache_path).is_err() {
+                let _ = fs::remove_file(&tmp_path);
+            }
+        }
+    }
+
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+    Some(format!("data:image/png;base64,{b64}"))
+}
 
 struct AppState {
     custom_install_dir: RwLock<Option<PathBuf>>,
     custom_save_dir: RwLock<Option<PathBuf>>,
     localization: RwLock<Option<Arc<LocalizationStore>>>,
     reference_db: RwLock<Option<Arc<ReferenceDatabase>>>,
-    soundtrack_cache: RwLock<HashMap<u32, String>>,
     iostore: RwLock<Option<Arc<IoStoreArchive>>>,
     icon_index: RwLock<Option<Arc<HashMap<String, String>>>>,
     texture_cache: RwLock<HashMap<String, String>>,
+    scene_3d_cache: RwLock<HashMap<String, CharacterRenderScene>>,
 }
 
 impl AppState {
@@ -43,10 +110,10 @@ impl AppState {
             custom_save_dir: RwLock::new(None),
             localization: RwLock::new(None),
             reference_db: RwLock::new(None),
-            soundtrack_cache: RwLock::new(HashMap::new()),
             iostore: RwLock::new(None),
             icon_index: RwLock::new(None),
             texture_cache: RwLock::new(HashMap::new()),
+            scene_3d_cache: RwLock::new(HashMap::new()),
         }
     }
 
@@ -91,10 +158,20 @@ impl AppState {
     fn clear_caches(&self) {
         *self.localization.write().unwrap() = None;
         *self.reference_db.write().unwrap() = None;
-        self.soundtrack_cache.write().unwrap().clear();
         *self.iostore.write().unwrap() = None;
         *self.icon_index.write().unwrap() = None;
         self.texture_cache.write().unwrap().clear();
+        self.scene_3d_cache.write().unwrap().clear();
+    }
+
+    fn insert_scene_3d_cache(&self, key: String, scene: CharacterRenderScene) {
+        let mut cache = self.scene_3d_cache.write().unwrap();
+        if cache.len() >= MAX_3D_SCENE_CACHE_ENTRIES && !cache.contains_key(&key) {
+            if let Some(evict_key) = cache.keys().next().cloned() {
+                cache.remove(&evict_key);
+            }
+        }
+        cache.insert(key, scene);
     }
 }
 
@@ -476,6 +553,7 @@ async fn get_mastery_icon_bundle(
     };
     let icon_index = state.get_icon_index(&archive);
     let existing = state.texture_cache.read().unwrap().clone();
+    let disk_dir = icon_disk_cache_dir(env.game_version.as_deref());
 
     let (bundle, newly_decoded) = tauri::async_runtime::spawn_blocking(move || {
         let mut decoded_new: HashMap<String, String> = HashMap::new();
@@ -486,7 +564,7 @@ async fn get_mastery_icon_bundle(
             if let Some(u) = decoded_new.get(vp) {
                 return Some(u.clone());
             }
-            let url = decode_texture_to_data_url(&archive, vp).ok()?;
+            let url = load_or_decode_icon_data_url(&archive, &disk_dir, vp)?;
             decoded_new.insert(vp.to_string(), url.clone());
             Some(url)
         };
@@ -545,10 +623,11 @@ async fn get_item_icon(
         return Ok(None);
     };
 
+    let disk_dir = icon_disk_cache_dir(env.game_version.as_deref());
     let key = game_path.clone();
     let url = tauri::async_runtime::spawn_blocking(move || {
         let vp = resolve_item_icon_path(&archive, &key)?;
-        decode_texture_to_data_url(&archive, &vp).ok()
+        load_or_decode_icon_data_url(&archive, &disk_dir, &vp)
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -579,17 +658,24 @@ async fn get_character_3d_scene(
     equipped_by_slot: BTreeMap<String, String>,
     is_male: bool,
 ) -> Result<CharacterRenderScene, String> {
+    let cache_key = format!("char:{is_male}:{equipped_by_slot:?}");
+    if let Some(cached) = state.scene_3d_cache.read().unwrap().get(&cache_key) {
+        return Ok(cached.clone());
+    }
     let env = state.env();
     let archive = state
         .get_iostore(env.install_dir.as_ref())
         .ok_or_else(|| "Titan Quest II installation not found for 3D viewer".to_string())?;
 
-    tauri::async_runtime::spawn_blocking(move || {
+    let scene = tauri::async_runtime::spawn_blocking(move || {
         build_character_render_scene(&archive, &equipped_by_slot, is_male)
             .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+
+    state.insert_scene_3d_cache(cache_key, scene.clone());
+    Ok(scene)
 }
 
 #[tauri::command]
@@ -598,16 +684,23 @@ async fn get_asset_3d_preview(
     asset_path: String,
     kind: String,
 ) -> Result<CharacterRenderScene, String> {
+    let cache_key = format!("asset:{kind}:{asset_path}");
+    if let Some(cached) = state.scene_3d_cache.read().unwrap().get(&cache_key) {
+        return Ok(cached.clone());
+    }
     let env = state.env();
     let archive = state
         .get_iostore(env.install_dir.as_ref())
         .ok_or_else(|| "Titan Quest II installation not found for 3D preview".to_string())?;
 
-    tauri::async_runtime::spawn_blocking(move || {
+    let scene = tauri::async_runtime::spawn_blocking(move || {
         build_asset_preview_scene(&archive, &asset_path, &kind).map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+
+    state.insert_scene_3d_cache(cache_key, scene.clone());
+    Ok(scene)
 }
 
 #[tauri::command]
@@ -628,29 +721,38 @@ async fn list_soundtrack(state: State<'_, AppState>) -> Result<Vec<SoundtrackTra
 async fn get_soundtrack_audio(
     state: State<'_, AppState>,
     track_index: u32,
-) -> Result<String, String> {
-    if let Some(cached) = state.soundtrack_cache.read().unwrap().get(&track_index) {
-        return Ok(cached.clone());
-    }
+) -> Result<tauri::ipc::Response, String> {
     let env = state.env();
     let install_dir = env
         .install_dir
         .ok_or_else(|| "Titan Quest II installation directory not found".to_string())?;
+    let cache_dir = soundtrack_disk_cache_dir(env.game_version.as_deref());
 
-    let data_url = tauri::async_runtime::spawn_blocking(move || {
+    let ogg = tauri::async_runtime::spawn_blocking(move || {
+        let cache_path = cache_dir.join(format!("track_{track_index:03}.ogg"));
+        if let Ok(cached) = fs::read(&cache_path)
+            && cached.starts_with(b"OggS")
+        {
+            return Ok::<Vec<u8>, String>(cached);
+        }
+
         let ogg = extract_soundtrack_ogg(&install_dir, track_index).map_err(|e| e.to_string())?;
-        let encoded = base64::engine::general_purpose::STANDARD.encode(&ogg);
-        Ok::<String, String>(format!("data:audio/ogg;base64,{encoded}"))
+        if fs::create_dir_all(&cache_dir).is_ok() {
+            let tid = format!("{:?}", std::thread::current().id())
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .collect::<String>();
+            let tmp_path = cache_dir.join(format!("track_{track_index:03}.{tid}.tmp"));
+            if fs::write(&tmp_path, &ogg).is_ok() && fs::rename(&tmp_path, &cache_path).is_err() {
+                let _ = fs::remove_file(&tmp_path);
+            }
+        }
+        Ok(ogg)
     })
     .await
     .map_err(|e| e.to_string())??;
 
-    state
-        .soundtrack_cache
-        .write()
-        .unwrap()
-        .insert(track_index, data_url.clone());
-    Ok(data_url)
+    Ok(tauri::ipc::Response::new(ogg))
 }
 
 #[tauri::command]

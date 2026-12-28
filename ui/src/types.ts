@@ -411,11 +411,13 @@ export interface RenderMeshPart {
   uvs: number[];
   indices: number[];
   base_texture_url: string | null;
+  mask_texture_url: string | null;
   color: [number, number, number];
   roughness: number;
   metalness: number;
   offset: [number, number, number];
   rotation: [number, number, number];
+  quaternion: [number, number, number, number] | null;
   scale: [number, number, number];
 }
 

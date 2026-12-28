@@ -225,17 +225,34 @@ fn reference_codex_respec_inventory_and_soundtrack() {
     assert!(tracks.len() >= 50);
     let main_theme = tracks
         .iter()
-        .find(|t| t.raw_name.contains("maintheme"))
+        .find(|t| t.raw_name.contains("maintheme_menu"))
+        .or_else(|| tracks.iter().find(|t| t.raw_name.contains("maintheme")))
         .unwrap_or(&tracks[0]);
+    let t0 = std::time::Instant::now();
     let ogg = extract_soundtrack_ogg(&install_dir, main_theme.index).unwrap();
     println!(
-        "Extracted '{}' ({:.1}s) -> {} bytes OGG (magic={:?})",
+        "Extracted '{}' [idx={}] ({:.1}s) -> {} bytes OGG in {:?} (magic={:?})",
         main_theme.title,
+        main_theme.index,
         main_theme.duration_seconds,
         ogg.len(),
+        t0.elapsed(),
         &ogg[..4]
     );
     assert_eq!(&ogg[..4], b"OggS");
+
+    let max_idx_track = tracks.iter().max_by_key(|t| t.index).unwrap();
+    let t1 = std::time::Instant::now();
+    let last_ogg = extract_soundtrack_ogg(&install_dir, max_idx_track.index).unwrap();
+    println!(
+        "Extracted last track '{}' [idx={}] ({:.1}s) -> {} bytes OGG in {:?}",
+        max_idx_track.title,
+        max_idx_track.index,
+        max_idx_track.duration_seconds,
+        last_ogg.len(),
+        t1.elapsed(),
+    );
+    assert_eq!(&last_ogg[..4], b"OggS");
 
     // Verify isolated mastery respec, mastery switching, and item deletion/transfer
     let Some(real_save_dir) = default_save_dir() else {

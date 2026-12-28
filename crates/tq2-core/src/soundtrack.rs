@@ -124,34 +124,363 @@ pub fn list_soundtrack_tracks(install_dir: &Path) -> Tq2Result<Vec<SoundtrackTra
     Ok(tracks)
 }
 
-struct FullRead<R: Read>(R);
+struct FastSkipFsbReader {
+    inner: BufReader<File>,
+    fsb_offset: u64,
+    header_end: u64,
+    target_start: u64,
+    virtual_pos: u64,
+    seeked_to_target: bool,
+}
 
-impl<R: Read> Read for FullRead<R> {
+impl Read for FastSkipFsbReader {
     fn read(&mut self, mut buf: &mut [u8]) -> std::io::Result<usize> {
         let mut total = 0;
         while !buf.is_empty() {
-            match self.0.read(buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    total += n;
-                    buf = &mut buf[n..];
+            if self.virtual_pos < self.header_end {
+                let avail = (self.header_end - self.virtual_pos).min(buf.len() as u64) as usize;
+                match self.inner.read(&mut buf[..avail]) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        self.virtual_pos += n as u64;
+                        total += n;
+                        buf = &mut buf[n..];
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
+            } else if self.virtual_pos < self.target_start {
+                let skip = (self.target_start - self.virtual_pos).min(buf.len() as u64) as usize;
+                self.virtual_pos += skip as u64;
+                total += skip;
+                buf = &mut buf[skip..];
+            } else {
+                if !self.seeked_to_target {
+                    self.inner
+                        .seek(SeekFrom::Start(self.fsb_offset + self.virtual_pos))?;
+                    self.seeked_to_target = true;
+                }
+                match self.inner.read(buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        self.virtual_pos += n as u64;
+                        total += n;
+                        buf = &mut buf[n..];
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
             }
         }
         Ok(total)
     }
 }
 
+const VORBIS_SETUP_6D39BF3E: &[u8] = include_bytes!("vorbis_setup_6d39bf3e.bin");
+
+struct Fsb5TrackSpec {
+    header_end: u64,
+    data_offset: u64,
+    data_size: u64,
+    format: u32,
+    sample_rate: u32,
+    channels: u8,
+    pcm_samples: u64,
+    vorbis_crc32: Option<u32>,
+}
+
+fn locate_fsb5_track_spec(
+    file: &mut File,
+    fsb_offset: u64,
+    track_index: u32,
+) -> Tq2Result<Fsb5TrackSpec> {
+    file.seek(SeekFrom::Start(fsb_offset))?;
+    let mut hdr = [0u8; 60];
+    file.read_exact(&mut hdr)?;
+    if &hdr[0..4] != b"FSB5" {
+        return Err(Tq2Error::InvalidGvas(
+            "Invalid FSB5 header in music.bank".into(),
+        ));
+    }
+    let version = u32::from_le_bytes(hdr[4..8].try_into().unwrap());
+    let base_header_size: u64 = if version == 0 { 64 } else { 60 };
+    let num_samples = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
+    let shdr_size = u32::from_le_bytes(hdr[12..16].try_into().unwrap()) as usize;
+    let name_size = u32::from_le_bytes(hdr[16..20].try_into().unwrap()) as usize;
+    let total_data_size = u32::from_le_bytes(hdr[20..24].try_into().unwrap()) as u64;
+    let format = u32::from_le_bytes(hdr[24..28].try_into().unwrap());
+
+    let target = track_index as usize;
+    if target >= num_samples {
+        return Err(Tq2Error::Validation(format!(
+            "Soundtrack track index {track_index} out of range"
+        )));
+    }
+
+    if base_header_size > 60 {
+        file.seek(SeekFrom::Start(fsb_offset + base_header_size))?;
+    }
+    let mut shdrs = vec![0u8; shdr_size];
+    file.read_exact(&mut shdrs)?;
+
+    let mut off = 0usize;
+    let mut target_data_offset = 0u64;
+    let mut next_data_offset = total_data_size;
+    let mut sample_rate = 48000u32;
+    let mut channels = 2u8;
+    let mut pcm_samples = 0u64;
+    let mut vorbis_crc32 = None;
+
+    for idx in 0..num_samples {
+        if off + 8 > shdrs.len() {
+            return Err(Tq2Error::InvalidGvas(
+                "Truncated FSB5 stream header table".into(),
+            ));
+        }
+        let val = u64::from_le_bytes(shdrs[off..off + 8].try_into().unwrap());
+        off += 8;
+        let mut has_next = (val & 1) != 0;
+        let data_offset = ((val >> 7) & 0x07FF_FFFF) * 32;
+
+        if idx == target {
+            target_data_offset = data_offset;
+            let freq_idx = ((val >> 1) & 0xF) as usize;
+            sample_rate = FSB5_FREQ_TABLE.get(freq_idx).copied().unwrap_or(48000);
+            channels = match ((val >> 5) & 0x3) as u8 {
+                0 => 1,
+                1 => 2,
+                2 => 6,
+                _ => 8,
+            };
+            pcm_samples = (val >> 34) & 0x3FFF_FFFF;
+        } else if idx == target + 1 {
+            next_data_offset = data_offset;
+            break;
+        }
+
+        while has_next && off + 4 <= shdrs.len() {
+            let chunk = u32::from_le_bytes(shdrs[off..off + 4].try_into().unwrap());
+            off += 4;
+            has_next = (chunk & 1) != 0;
+            let csz = ((chunk >> 1) & 0x00FF_FFFF) as usize;
+            let ctype = (chunk >> 25) & 0x7F;
+            if idx == target && off + csz <= shdrs.len() {
+                let cdata = &shdrs[off..off + csz];
+                if ctype == 1 && !cdata.is_empty() {
+                    channels = cdata[0];
+                } else if ctype == 2 && cdata.len() >= 4 {
+                    sample_rate = u32::from_le_bytes(cdata[0..4].try_into().unwrap());
+                } else if ctype == 11 && cdata.len() >= 4 {
+                    vorbis_crc32 = Some(u32::from_le_bytes(cdata[0..4].try_into().unwrap()));
+                }
+            }
+            off = off.saturating_add(csz);
+        }
+    }
+
+    let header_end = base_header_size + shdr_size as u64 + name_size as u64;
+    Ok(Fsb5TrackSpec {
+        header_end,
+        data_offset: target_data_offset,
+        data_size: next_data_offset.saturating_sub(target_data_offset),
+        format,
+        sample_rate,
+        channels,
+        pcm_samples,
+        vorbis_crc32,
+    })
+}
+
+fn ogg_crc32(data: &[u8]) -> u32 {
+    let mut crc = 0u32;
+    for &byte in data {
+        crc ^= u32::from(byte) << 24;
+        for _ in 0..8 {
+            if (crc & 0x8000_0000) != 0 {
+                crc = (crc << 1) ^ 0x04C1_1DB7;
+            } else {
+                crc <<= 1;
+            }
+        }
+    }
+    crc
+}
+
+fn write_ogg_page(
+    out: &mut Vec<u8>,
+    header_type: u8,
+    granule_pos: u64,
+    serial: u32,
+    seq: &mut u32,
+    segments: &[u8],
+    body: &[u8],
+) {
+    let page_start = out.len();
+    out.extend_from_slice(b"OggS");
+    out.push(0);
+    out.push(header_type);
+    out.extend_from_slice(&granule_pos.to_le_bytes());
+    out.extend_from_slice(&serial.to_le_bytes());
+    out.extend_from_slice(&seq.to_le_bytes());
+    *seq += 1;
+    let crc_pos = out.len();
+    out.extend_from_slice(&[0u8; 4]);
+    out.push(segments.len() as u8);
+    out.extend_from_slice(segments);
+    out.extend_from_slice(body);
+    let crc = ogg_crc32(&out[page_start..]);
+    out[crc_pos..crc_pos + 4].copy_from_slice(&crc.to_le_bytes());
+}
+
+fn push_packet_segments(segments: &mut Vec<u8>, len: usize) {
+    let mut rem = len;
+    while rem >= 255 {
+        segments.push(255);
+        rem -= 255;
+    }
+    segments.push(rem as u8);
+}
+
+fn remux_fsb5_vorbis_to_ogg(
+    raw_stream: &[u8],
+    sample_rate: u32,
+    channels: u8,
+    pcm_samples: u64,
+    setup_header: &[u8],
+    serial: u32,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw_stream.len() + setup_header.len() + 4096);
+    let mut seq = 0u32;
+
+    let mut id_header = Vec::with_capacity(30);
+    id_header.push(1);
+    id_header.extend_from_slice(b"vorbis");
+    id_header.extend_from_slice(&0u32.to_le_bytes());
+    id_header.push(channels);
+    id_header.extend_from_slice(&sample_rate.to_le_bytes());
+    id_header.extend_from_slice(&[0u8; 12]);
+    id_header.push((11 << 4) | 8);
+    id_header.push(1);
+
+    let mut segs = Vec::with_capacity(255);
+    push_packet_segments(&mut segs, id_header.len());
+    write_ogg_page(&mut out, 0x02, 0, serial, &mut seq, &segs, &id_header);
+
+    let comment_header: [u8; 16] = [
+        3, b'v', b'o', b'r', b'b', b'i', b's', 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    ];
+    segs.clear();
+    push_packet_segments(&mut segs, comment_header.len());
+    push_packet_segments(&mut segs, setup_header.len());
+    let mut hdr_body = Vec::with_capacity(comment_header.len() + setup_header.len());
+    hdr_body.extend_from_slice(&comment_header);
+    hdr_body.extend_from_slice(setup_header);
+    write_ogg_page(&mut out, 0x00, 0, serial, &mut seq, &segs, &hdr_body);
+
+    let mut pos = 0usize;
+    let mut packets: Vec<&[u8]> = Vec::new();
+    while pos + 2 <= raw_stream.len() {
+        let pkt_len = u16::from_le_bytes([raw_stream[pos], raw_stream[pos + 1]]) as usize;
+        pos += 2;
+        if pkt_len == 0 || pkt_len == 0xFFFF || pos + pkt_len > raw_stream.len() {
+            break;
+        }
+        packets.push(&raw_stream[pos..pos + pkt_len]);
+        pos += pkt_len;
+    }
+
+    let mut page_segs = Vec::with_capacity(255);
+    let mut page_body = Vec::with_capacity(8192);
+    let mut granule_pos = 0u64;
+    let mut prev_bs: Option<u64> = None;
+
+    for (i, pkt) in packets.iter().enumerate() {
+        let is_last = i + 1 == packets.len();
+        let pkt_segs = pkt.len() / 255 + 1;
+
+        if !page_segs.is_empty() && (page_segs.len() + pkt_segs > 255 || page_body.len() >= 4096) {
+            write_ogg_page(
+                &mut out,
+                0x00,
+                granule_pos,
+                serial,
+                &mut seq,
+                &page_segs,
+                &page_body,
+            );
+            page_segs.clear();
+            page_body.clear();
+        }
+
+        if !pkt.is_empty() {
+            let mode = (pkt[0] >> 1) & 1;
+            let cur_bs = if mode != 0 { 2048u64 } else { 256u64 };
+            if let Some(prev) = prev_bs {
+                granule_pos += (prev + cur_bs) / 4;
+            }
+            prev_bs = Some(cur_bs);
+        }
+
+        push_packet_segments(&mut page_segs, pkt.len());
+        page_body.extend_from_slice(pkt);
+
+        if is_last {
+            let final_granule = if pcm_samples > 0 {
+                granule_pos.min(pcm_samples)
+            } else {
+                granule_pos
+            };
+            write_ogg_page(
+                &mut out,
+                0x04,
+                final_granule,
+                serial,
+                &mut seq,
+                &page_segs,
+                &page_body,
+            );
+            page_segs.clear();
+            page_body.clear();
+        }
+    }
+
+    out
+}
+
 pub fn extract_soundtrack_ogg(install_dir: &Path, track_index: u32) -> Tq2Result<Vec<u8>> {
     let bank_path = music_bank_path(install_dir);
     let mut file = File::open(&bank_path)?;
     let fsb_offset = locate_fsb5_offset(&mut file)?;
+    let spec = locate_fsb5_track_spec(&mut file, fsb_offset, track_index)?;
+
+    if spec.format == 15 && spec.vorbis_crc32 == Some(0x6D39_BF3E) && spec.data_size > 0 {
+        file.seek(SeekFrom::Start(
+            fsb_offset + spec.header_end + spec.data_offset,
+        ))?;
+        let mut raw_stream = vec![0u8; spec.data_size as usize];
+        file.read_exact(&mut raw_stream)?;
+        return Ok(remux_fsb5_vorbis_to_ogg(
+            &raw_stream,
+            spec.sample_rate,
+            spec.channels,
+            spec.pcm_samples,
+            VORBIS_SETUP_6D39BF3E,
+            0x5451_3200u32.wrapping_add(track_index),
+        ));
+    }
+
+    let target_start = spec.header_end + spec.data_offset;
     file.seek(SeekFrom::Start(fsb_offset))?;
 
-    // fsbex calls Read::read once per slice; FullRead ensures partial BufReader fills complete.
-    let reader = FullRead(BufReader::with_capacity(512 * 1024, file));
+    // fsbex skips prior streams by reading every byte; FastSkipFsbReader jumps directly to target_start.
+    let reader = FastSkipFsbReader {
+        inner: BufReader::with_capacity(256 * 1024, file),
+        fsb_offset,
+        header_end: spec.header_end,
+        target_start,
+        virtual_pos: 0,
+        seeked_to_target: false,
+    };
     let bank = Bank::new(reader)
         .map_err(|e| Tq2Error::InvalidGvas(format!("Failed to open music.bank FSB5: {e}")))?;
 

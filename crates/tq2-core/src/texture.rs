@@ -321,6 +321,100 @@ pub fn game_path_to_iostore_uasset(game_path: &str) -> String {
     }
 }
 
+pub(crate) fn infer_item_archetype_and_element(
+    archive: &IoStoreArchive,
+    item_asset: &str,
+) -> (Option<&'static str>, Option<&'static str>) {
+    let low = item_asset.to_ascii_lowercase();
+
+    let mut archetype = infer_archetype_from_text(&low);
+    let mut element = infer_element_from_text(&low);
+
+    if (archetype.is_none() || element.is_none())
+        && let Some(rel) = item_asset
+            .strip_prefix("/JsonData/")
+            .or_else(|| item_asset.strip_prefix("JsonData/"))
+    {
+        let cache_vp = format!("TQ2/Saved/JsonDataCache/Game/{rel}.uasset");
+        if let Ok(bytes) = archive.read_file_by_path(&cache_vp) {
+            let text = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+            if archetype.is_none() {
+                archetype = infer_archetype_from_text(&text);
+            }
+            if element.is_none() {
+                element = infer_element_from_text(&text);
+            }
+        }
+    }
+
+    (archetype, element)
+}
+
+fn infer_archetype_from_text(text: &str) -> Option<&'static str> {
+    if text.contains("knight-fm")
+        || text.contains("fitnessmight")
+        || text.contains("knight")
+        || text.contains("hoplite")
+        || (text.contains("attribute.fitness") && text.contains("attribute.might"))
+    {
+        Some("knight")
+    } else if text.contains("fighter-fa")
+        || text.contains("fitnessagility")
+        || text.contains("fighter")
+        || (text.contains("attribute.fitness") && text.contains("attribute.agility"))
+    {
+        Some("fighter")
+    } else if text.contains("paladin-rm")
+        || text.contains("resolvemight")
+        || text.contains("paladin")
+        || (text.contains("attribute.resolve") && text.contains("attribute.might"))
+    {
+        Some("paladin")
+    } else if text.contains("battlemage-rk")
+        || text.contains("resolveknowledge")
+        || text.contains("battlemage")
+        || (text.contains("attribute.resolve") && text.contains("attribute.knowledge"))
+    {
+        Some("battlemage")
+    } else if text.contains("rogue-ca")
+        || text.contains("cunningagility")
+        || text.contains("rogue")
+        || (text.contains("attribute.cunning") && text.contains("attribute.agility"))
+    {
+        Some("rogue")
+    } else if text.contains("sorcerer-ck")
+        || text.contains("cunningknowledge")
+        || text.contains("sorcerer")
+        || (text.contains("attribute.cunning") && text.contains("attribute.knowledge"))
+    {
+        Some("sorcerer")
+    } else if text.contains("attribute.might") {
+        Some("knight")
+    } else if text.contains("attribute.agility") {
+        Some("fighter")
+    } else if text.contains("attribute.knowledge") {
+        Some("sorcerer")
+    } else {
+        None
+    }
+}
+
+fn infer_element_from_text(text: &str) -> Option<&'static str> {
+    if text.contains("cold") || text.contains("frost") || text.contains("ice") {
+        Some("cold")
+    } else if text.contains("fire") || text.contains("flame") || text.contains("burn") {
+        Some("fire")
+    } else if text.contains("lightning") || text.contains("storm") || text.contains("shock") {
+        Some("lightning")
+    } else if text.contains("poison") || text.contains("venom") {
+        Some("poison")
+    } else if text.contains("physical") || text.contains("_normal") {
+        Some("none")
+    } else {
+        None
+    }
+}
+
 pub fn resolve_item_icon_path(archive: &IoStoreArchive, item_or_icon_path: &str) -> Option<String> {
     if item_or_icon_path.starts_with("/Game/") || item_or_icon_path.starts_with("Game/") {
         return Some(game_path_to_iostore_uasset(item_or_icon_path));
@@ -395,19 +489,7 @@ pub fn resolve_item_icon_path(archive: &IoStoreArchive, item_or_icon_path: &str)
         return None;
     }
 
-    let archetype_kw = [
-        "knight",
-        "battlemage",
-        "ranger",
-        "scholar",
-        "fighter",
-        "rogue",
-        "mage",
-        "warden",
-        "tempest",
-    ]
-    .into_iter()
-    .find(|&kw| low.contains(kw));
+    let (archetype_kw, element_kw) = infer_item_archetype_and_element(archive, item_or_icon_path);
 
     const STOP: &[&str] = &[
         "da", "armor", "weapon", "item", "normal", "physical", "startinggear", "jsondata",
@@ -417,7 +499,7 @@ pub fn resolve_item_icon_path(archive: &IoStoreArchive, item_or_icon_path: &str)
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|t| t.len() >= 3 && !STOP.contains(t))
         .collect();
-    if low.contains("knight") || low.contains("hoplite") {
+    if archetype_kw == Some("knight") || low.contains("hoplite") {
         tokens.push("soldier");
     }
 
@@ -440,7 +522,14 @@ pub fn resolve_item_icon_path(archive: &IoStoreArchive, item_or_icon_path: &str)
             if let Some(ak) = archetype_kw
                 && lp.contains(&format!("_{ak}_"))
             {
-                score += 28;
+                score += 32;
+            }
+            if let Some(ek) = element_kw {
+                if lp.ends_with(&format!("_{ek}.uasset")) || lp.contains(&format!("_{ek}_")) {
+                    score += 18;
+                }
+            } else if lp.ends_with("_none.uasset") {
+                score += 6;
             }
             for &tok in &tokens {
                 if lp.contains(tok) {

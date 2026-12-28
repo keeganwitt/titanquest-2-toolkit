@@ -21,8 +21,9 @@ function fmtSec(sec: number): string {
 
 export function SoundtrackPlayer({ tracks, onNotify, onError }: Props) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const objectUrlRef = useRef<string | null>(null);
+  const playRequestRef = useRef(0);
   const [currentTrack, setCurrentTrack] = useState<SoundtrackTrack | null>(null);
-  const [audioSrc, setAudioSrc] = useState<string | null>(null);
   const [loadingTrack, setLoadingTrack] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [shuffle, setShuffle] = useState(false);
@@ -60,24 +61,48 @@ export function SoundtrackPlayer({ tracks, onNotify, onError }: Props) {
     }
   }, [volume, muted]);
 
+  useEffect(() => {
+    return () => {
+      if (objectUrlRef.current) {
+        URL.revokeObjectURL(objectUrlRef.current);
+        objectUrlRef.current = null;
+      }
+    };
+  }, []);
+
   const playTrack = async (track: SoundtrackTrack) => {
+    const reqId = ++playRequestRef.current;
     setLoadingTrack(true);
     setCurrentTrack(track);
     try {
-      const dataUrl = await getSoundtrackAudio(track.index);
-      setAudioSrc(dataUrl);
+      const bytes = await getSoundtrackAudio(track.index);
+      if (reqId !== playRequestRef.current) return;
+      const blob = new Blob([bytes], { type: "audio/ogg" });
+      const nextUrl = URL.createObjectURL(blob);
+      if (objectUrlRef.current) {
+        URL.revokeObjectURL(objectUrlRef.current);
+      }
+      objectUrlRef.current = nextUrl;
       setCurrentTime(0);
       setDuration(track.duration_seconds);
-      requestAnimationFrame(() => {
-        if (audioRef.current) {
-          audioRef.current.currentTime = 0;
-          void audioRef.current.play().then(() => setPlaying(true));
-        }
-      });
+      const el = audioRef.current;
+      if (el) {
+        el.src = nextUrl;
+        el.volume = volume;
+        el.muted = muted;
+        el.currentTime = 0;
+        el.load();
+        await el.play();
+      }
     } catch (e) {
-      onError(String(e));
+      if (reqId === playRequestRef.current) {
+        setPlaying(false);
+        onError(String(e));
+      }
     } finally {
-      setLoadingTrack(false);
+      if (reqId === playRequestRef.current) {
+        setLoadingTrack(false);
+      }
     }
   };
 
@@ -92,10 +117,12 @@ export function SoundtrackPlayer({ tracks, onNotify, onError }: Props) {
     if (!el) return;
     if (playing) {
       el.pause();
-      setPlaying(false);
     } else {
-      await el.play();
-      setPlaying(true);
+      try {
+        await el.play();
+      } catch (e) {
+        onError(String(e));
+      }
     }
   };
 
@@ -179,11 +206,17 @@ export function SoundtrackPlayer({ tracks, onNotify, onError }: Props) {
       <footer className="soundtrack-bar">
         <audio
           ref={audioRef}
-          src={audioSrc ?? undefined}
           loop={repeat}
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
           onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
           onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+          onError={() => {
+            setPlaying(false);
+            onError("Failed to decode soundtrack audio in player");
+          }}
           onEnded={() => {
+            setPlaying(false);
             if (!repeat) stepTrack(1);
           }}
         />
