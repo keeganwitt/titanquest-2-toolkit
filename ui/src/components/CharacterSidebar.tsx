@@ -54,19 +54,23 @@ export function CharacterSidebar({
           </div>
         </div>
 
-        <div className="status-pills">
-          <span className={`pill ${gameRunning ? "err" : "ok"}`}>
-            {gameRunning ? `Locked (${status?.running_process})` : "Safe to Edit"}
-          </span>
-          {manifest?.present && (
-            <span
-              className={`pill ${manifest.mismatched_entries.length === 0 ? "aegean" : "err"}`}
-              title="Saving.sav CRC32 verification"
-            >
-              CRC32 {manifest.matched_sav_checksums}/{manifest.total_entries}
-            </span>
-          )}
-        </div>
+        {(gameRunning || (manifest?.present && manifest.mismatched_entries.length > 0)) && (
+          <div className="status-pills">
+            {gameRunning && (
+              <span className="pill err">
+                Game Running ({status?.running_process}) — Editing Locked
+              </span>
+            )}
+            {manifest?.present && manifest.mismatched_entries.length > 0 && (
+              <span
+                className="pill err"
+                title="One or more save files do not match Saving.sav CRC32 checksums"
+              >
+                Save Checksum Mismatch ({manifest.mismatched_entries.length})
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="sidebar-section">

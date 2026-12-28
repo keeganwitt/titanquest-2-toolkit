@@ -76,4 +76,48 @@ fn build_real_3d_character_scene_with_gear() {
         scene.parts.iter().any(|p| p.base_texture_url.is_some()),
         "Expected decoded albedo textures"
     );
+
+    // Verify torso & shoulders use clean LOD1 without proxy head pillar/balloons
+    if let Some(torso) = scene.parts.iter().find(|p| p.slot == "torso") {
+        let mut max_y = 0.0f32;
+        let mut max_x = 0.0f32;
+        for &idx in &torso.indices {
+            let i = idx as usize * 3;
+            max_x = max_x.max(torso.positions[i].abs());
+            max_y = max_y.max(torso.positions[i + 1]);
+        }
+        println!(
+            "Verified clean torso bounds: max_abs_x={max_x:.2}m, max_y={max_y:.2}m ({} tris)",
+            torso.indices.len() / 3
+        );
+        assert!(max_y <= 1.62, "Torso has proxy head pillar: max_y={max_y}");
+        assert!(max_x <= 0.65, "Torso has proxy forearm tubes: max_x={max_x}");
+    }
+    if let Some(sh) = scene.parts.iter().find(|p| p.slot == "shoulders") {
+        let mut min_y = f32::MAX;
+        let mut max_x = 0.0f32;
+        for &idx in &sh.indices {
+            let i = idx as usize * 3;
+            max_x = max_x.max(sh.positions[i].abs());
+            min_y = min_y.min(sh.positions[i + 1]);
+        }
+        println!(
+            "Verified clean shoulder bounds: max_abs_x={max_x:.2}m, min_y={min_y:.2}m ({} tris)",
+            sh.indices.len() / 3
+        );
+        assert!(min_y >= 0.90, "Shoulders still have floor-length proxy cape: min_y={min_y}");
+        assert!(max_x <= 0.45, "Shoulders still have inflated proxy balloons: max_x={max_x}");
+    }
+
+    // Verify fallback item icon resolution for items without explicit m_IconAsset
+    for (slot, pkg) in &equipped {
+        let icon_vp = tq2_core::resolve_item_icon_path(&archive, pkg);
+        let decoded_len = icon_vp
+            .as_deref()
+            .and_then(|vp| tq2_core::decode_texture_to_data_url(&archive, vp).ok())
+            .map(|u| u.len())
+            .unwrap_or(0);
+        println!("  ICON [{slot}] -> {icon_vp:?} ({} KB)", decoded_len / 1024);
+        assert!(decoded_len > 1024, "Expected decoded PNG icon for {slot} ({pkg})");
+    }
 }

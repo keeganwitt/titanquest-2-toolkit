@@ -31,8 +31,6 @@ const SLOT_KEY_BY_NUM: Record<number, string> = {
   9: "ring1",
   10: "ring2",
   11: "talisman",
-  12: "weapon2_main",
-  13: "weapon2_off",
 };
 
 function ItemCard({
@@ -44,13 +42,15 @@ function ItemCard({
 }) {
   const [iconUrl, setIconUrl] = useState<string | null>(null);
 
+  const iconKey = item.icon_asset ?? item.package_path;
+
   useEffect(() => {
-    if (!item.icon_asset) {
+    if (!iconKey) {
       setIconUrl(null);
       return;
     }
     let cancelled = false;
-    void getItemIcon(item.icon_asset)
+    void getItemIcon(iconKey)
       .then((u) => {
         if (!cancelled) setIconUrl(u);
       })
@@ -60,7 +60,7 @@ function ItemCard({
     return () => {
       cancelled = true;
     };
-  }, [item.icon_asset]);
+  }, [iconKey]);
 
   const rarityClass = `rarity-${item.rarity.toLowerCase()}`;
   return (
@@ -98,7 +98,6 @@ function ItemCard({
           </div>
         </div>
       </div>
-      <div className="item-asset">{item.asset_name}</div>
       {actions && <div className="item-actions">{actions}</div>}
     </div>
   );
@@ -119,13 +118,15 @@ function GearSlotTile({
 }) {
   const [iconUrl, setIconUrl] = useState<string | null>(null);
 
+  const iconKey = item ? (item.icon_asset ?? item.package_path) : null;
+
   useEffect(() => {
-    if (!item?.icon_asset) {
+    if (!iconKey) {
       setIconUrl(null);
       return;
     }
     let cancelled = false;
-    void getItemIcon(item.icon_asset)
+    void getItemIcon(iconKey)
       .then((u) => {
         if (!cancelled) setIconUrl(u);
       })
@@ -135,7 +136,7 @@ function GearSlotTile({
     return () => {
       cancelled = true;
     };
-  }, [item?.icon_asset]);
+  }, [iconKey]);
 
   const rarityClass = item ? `rarity-${item.rarity.toLowerCase()}` : "empty";
 
@@ -249,9 +250,7 @@ export function EquipmentBagsPanel({
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <section className="card">
         <div className="card-header">
-          <h2 className="card-title">
-            Equipped Gear ({character.equipment.length})
-          </h2>
+          <h2 className="card-title">Equipped Gear</h2>
           <div className="segmented-toggle">
             <button
               type="button"

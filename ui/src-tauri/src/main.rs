@@ -13,13 +13,14 @@ use tq2_core::{
     CharacterListItem, CharacterRenderScene, DetailedMasteryState, DiscoveredEnvironment,
     IoStoreArchive, LocalizationStore, ManifestVerification, ReferenceDatabase, RespecRequest,
     SharedBuild, SharedCaravanSummary, SoundtrackTrack, TransferResult, WorldMapPayload,
-    apply_respec_with_backup, build_character_render_scene, build_input_from_character,
+    apply_respec_with_backup, build_asset_preview_scene, build_character_render_scene,
+    build_input_from_character,
     calculate_build, decode_build_share_code, decode_texture_to_data_url,
     delete_inventory_item_with_backup, detect_running_tq2_process, discover_environment,
-    encode_build_share_code, extract_soundtrack_ogg, game_path_to_iostore_uasset,
-    index_skill_and_mastery_icon_paths, list_soundtrack_tracks, load_character_detail,
-    load_character_list_item, load_detailed_masteries, load_or_build_greece_world_map,
-    load_shared_caravan, resolve_mastery_emblem_path, resolve_skill_icon_path, scan_characters,
+    encode_build_share_code, extract_soundtrack_ogg, index_skill_and_mastery_icon_paths,
+    list_soundtrack_tracks, load_character_detail, load_character_list_item,
+    load_detailed_masteries, load_or_build_greece_world_map, load_shared_caravan,
+    resolve_item_icon_path, resolve_mastery_emblem_path, resolve_skill_icon_path, scan_characters,
     transfer_item_between_characters, verify_saving_manifest,
 };
 
@@ -531,8 +532,7 @@ async fn get_item_icon(
     state: State<'_, AppState>,
     game_path: String,
 ) -> Result<Option<String>, String> {
-    let vp = game_path_to_iostore_uasset(&game_path);
-    if let Some(cached) = state.texture_cache.read().unwrap().get(&vp) {
+    if let Some(cached) = state.texture_cache.read().unwrap().get(&game_path) {
         return Ok(Some(cached.clone()));
     }
     let env = state.env();
@@ -540,15 +540,16 @@ async fn get_item_icon(
         return Ok(None);
     };
 
-    let vp_clone = vp.clone();
+    let key = game_path.clone();
     let url = tauri::async_runtime::spawn_blocking(move || {
-        decode_texture_to_data_url(&archive, &vp_clone).ok()
+        let vp = resolve_item_icon_path(&archive, &key)?;
+        decode_texture_to_data_url(&archive, &vp).ok()
     })
     .await
     .map_err(|e| e.to_string())?;
 
     if let Some(ref u) = url {
-        state.texture_cache.write().unwrap().insert(vp, u.clone());
+        state.texture_cache.write().unwrap().insert(game_path, u.clone());
     }
     Ok(url)
 }
@@ -581,6 +582,24 @@ async fn get_character_3d_scene(
     tauri::async_runtime::spawn_blocking(move || {
         build_character_render_scene(&archive, &equipped_by_slot, is_male)
             .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_asset_3d_preview(
+    state: State<'_, AppState>,
+    asset_path: String,
+    kind: String,
+) -> Result<CharacterRenderScene, String> {
+    let env = state.env();
+    let archive = state
+        .get_iostore(env.install_dir.as_ref())
+        .ok_or_else(|| "Titan Quest II installation not found for 3D preview".to_string())?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        build_asset_preview_scene(&archive, &asset_path, &kind).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -785,6 +804,7 @@ fn main() {
             get_item_icon,
             get_world_map,
             get_character_3d_scene,
+            get_asset_3d_preview,
             list_soundtrack,
             get_soundtrack_audio,
             export_soundtrack_track,

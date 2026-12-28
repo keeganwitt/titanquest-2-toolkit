@@ -40,7 +40,8 @@ pub use inventory::{
 pub use iostore::IoStoreArchive;
 pub use localization::LocalizationStore;
 pub use mesh::{
-    CharacterRenderScene, RenderMeshPart, build_character_render_scene, extract_ue5_mesh_lod0,
+    CharacterRenderScene, RenderMeshPart, build_asset_preview_scene, build_character_render_scene,
+    extract_ue5_mesh_lod0,
 };
 pub use reference::{
     CodexClassCombo, CodexCreatureEntry, CodexItemEntry, CodexMasteryEntry, CodexModifierEntry,
@@ -59,7 +60,7 @@ pub use soundtrack::{
 };
 pub use texture::{
     DecodedTexture, decode_texture_to_data_url, decode_ue5_texture_uasset, encode_rgba_to_png,
-    game_path_to_iostore_uasset, index_skill_and_mastery_icon_paths, resolve_mastery_emblem_path,
-    resolve_skill_icon_path,
+    game_path_to_iostore_uasset, index_skill_and_mastery_icon_paths, resolve_item_icon_path,
+    resolve_mastery_emblem_path, resolve_skill_icon_path,
 };
 pub use worldmap::{WorldMapPayload, build_greece_world_map, load_or_build_greece_world_map};

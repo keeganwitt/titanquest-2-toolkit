@@ -1,5 +1,15 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { getItemIcon } from "../api";
 import type { CharacterDetail, ReferenceDatabase } from "../types";
+import { Character3DViewer } from "./Character3DViewer";
+
+interface CodexPreviewTarget {
+  kind: "item" | "creature";
+  title: string;
+  subtitle: string;
+  assetPath: string;
+  badge?: string;
+}
 
 interface Props {
   database: ReferenceDatabase | null;
@@ -15,6 +25,26 @@ export function CodexPanel({ database, character }: Props) {
   const [uniquesOnly, setUniquesOnly] = useState(false);
   const [creatureCat, setCreatureCat] = useState("All");
   const [selectedMasteryId, setSelectedMasteryId] = useState("warfare");
+  const [preview, setPreview] = useState<CodexPreviewTarget | null>(null);
+  const [previewIcon, setPreviewIcon] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!preview || preview.kind !== "item") {
+      setPreviewIcon(null);
+      return;
+    }
+    let cancelled = false;
+    void getItemIcon(preview.assetPath)
+      .then((u) => {
+        if (!cancelled) setPreviewIcon(u);
+      })
+      .catch(() => {
+        if (!cancelled) setPreviewIcon(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [preview]);
 
   const query = search.trim().toLowerCase();
 
@@ -63,7 +93,7 @@ export function CodexPanel({ database, character }: Props) {
   if (!database) {
     return (
       <div className="card empty-state">
-        Local Titan Quest II game installation not loaded yet. Point the Game folder to your Steam install to browse local databases.
+        Local Titan Quest II game installation not loaded yet. Point the Game folder to your Steam install to browse the local database.
       </div>
     );
   }
@@ -290,9 +320,20 @@ export function CodexPanel({ database, character }: Props) {
           </div>
           <div className="item-grid">
             {filteredItems.slice(0, 160).map((it) => (
-              <div
+              <button
                 key={it.asset_path}
+                type="button"
                 className={`item-card ${it.is_unique ? "rarity-legendary" : "rarity-magic"}`}
+                style={{ textAlign: "left", cursor: "pointer" }}
+                onClick={() =>
+                  setPreview({
+                    kind: "item",
+                    title: it.display_name,
+                    subtitle: `${it.category} · ${it.sub_category}`,
+                    assetPath: it.asset_path,
+                    badge: it.is_unique ? "Unique" : undefined,
+                  })
+                }
               >
                 <div className="item-slot-tag">
                   <span>
@@ -301,8 +342,7 @@ export function CodexPanel({ database, character }: Props) {
                   {it.is_unique && <span style={{ color: "var(--gold-bright)" }}>Unique</span>}
                 </div>
                 <div className="item-name">{it.display_name}</div>
-                <div className="item-asset">{it.asset_name}</div>
-              </div>
+              </button>
             ))}
           </div>
         </section>
@@ -327,16 +367,26 @@ export function CodexPanel({ database, character }: Props) {
           </div>
           <div className="item-grid">
             {filteredCreatures.slice(0, 160).map((cr) => (
-              <div
+              <button
                 key={cr.asset_path}
+                type="button"
                 className={`item-card ${cr.is_boss ? "rarity-epic" : "rarity-common"}`}
+                style={{ textAlign: "left", cursor: "pointer" }}
+                onClick={() =>
+                  setPreview({
+                    kind: "creature",
+                    title: cr.display_name,
+                    subtitle: cr.category,
+                    assetPath: cr.asset_path,
+                    badge: cr.is_boss ? "Boss" : undefined,
+                  })
+                }
               >
                 <div className="item-slot-tag">
                   <span>{cr.category}</span>
                 </div>
                 <div className="item-name">{cr.display_name}</div>
-                <div className="item-asset">{cr.asset_name}</div>
-              </div>
+              </button>
             ))}
           </div>
         </section>
@@ -358,9 +408,7 @@ export function CodexPanel({ database, character }: Props) {
                 <div key={q.asset_path} className="skill-row">
                   <div className="skill-info">
                     <div className="skill-name">{q.display_name}</div>
-                    <div className="skill-desc">
-                      {q.region} · {q.asset_name}
-                    </div>
+                    <div className="skill-desc">{q.region}</div>
                   </div>
                 </div>
               ))}
@@ -403,6 +451,49 @@ export function CodexPanel({ database, character }: Props) {
                 ))}
             </div>
           </section>
+        </div>
+      )}
+      {preview && (
+        <div
+          className="modal-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPreview(null);
+          }}
+        >
+          <div className="modal-card" style={{ width: "min(560px, 94vw)" }}>
+            <div className="card-header" style={{ marginBottom: 12 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                {previewIcon && (
+                  <img
+                    src={previewIcon}
+                    alt={preview.title}
+                    className="tq2-item-thumb"
+                  />
+                )}
+                <div>
+                  <h3 className="card-title">{preview.title}</h3>
+                  <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                    {preview.subtitle}
+                    {preview.badge ? ` · ${preview.badge}` : ""}
+                  </div>
+                </div>
+              </div>
+              <button type="button" onClick={() => setPreview(null)}>
+                Close
+              </button>
+            </div>
+
+            <Character3DViewer
+              previewAsset={{
+                assetPath: preview.assetPath,
+                kind: preview.kind,
+              }}
+              label={`${preview.title} · Drag to rotate · Scroll to zoom`}
+              fallbackTitle={preview.title}
+              fallbackSubtitle={preview.subtitle}
+              portraitUrl={previewIcon}
+            />
+          </div>
         </div>
       )}
     </div>

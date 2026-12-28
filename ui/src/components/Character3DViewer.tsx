@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import { getCharacter3DScene } from "../api";
+import { getAsset3DPreview, getCharacter3DScene } from "../api";
 import type { CharacterRenderScene } from "../types";
 
 interface Props {
-  equippedBySlot: Record<string, string>;
-  isMale: boolean;
+  equippedBySlot?: Record<string, string>;
+  isMale?: boolean;
+  previewAsset?: {
+    assetPath: string;
+    kind: "item" | "creature";
+  };
   embedded?: boolean;
   label?: string;
   fallbackTitle?: string;
@@ -15,8 +19,9 @@ interface Props {
 }
 
 export function Character3DViewer({
-  equippedBySlot,
-  isMale,
+  equippedBySlot = {},
+  isMale = true,
+  previewAsset,
   embedded = false,
   label,
   fallbackTitle,
@@ -39,8 +44,11 @@ export function Character3DViewer({
   }, [autoRotate]);
 
   const equipKey = useMemo(
-    () => JSON.stringify(Object.entries(equippedBySlot).sort()),
-    [equippedBySlot]
+    () =>
+      previewAsset
+        ? `preview:${previewAsset.kind}:${previewAsset.assetPath}`
+        : JSON.stringify(Object.entries(equippedBySlot).sort()),
+    [equippedBySlot, previewAsset]
   );
 
   useEffect(() => {
@@ -48,7 +56,10 @@ export function Character3DViewer({
     setLoading(true);
     setError(null);
     setWebglError(null);
-    void getCharacter3DScene(equippedBySlot, isMale)
+    const req = previewAsset
+      ? getAsset3DPreview(previewAsset.assetPath, previewAsset.kind)
+      : getCharacter3DScene(equippedBySlot, isMale);
+    void req
       .then((res) => {
         if (!cancelled) setSceneData(res);
       })
@@ -189,10 +200,13 @@ export function Character3DViewer({
       disposables.push(pedestalGeo, pedestalMat);
     }
 
-    const focusY = Math.max(0.65, size.y * 0.52);
-    const defaultRadius = embedded
-      ? Math.max(2.75, size.y * 1.92)
-      : Math.max(2.85, Math.max(size.x, size.y, size.z) * 1.95);
+    const maxDim = Math.max(size.x, size.y, size.z, 0.25);
+    const focusY = previewAsset ? size.y * 0.5 : Math.max(0.65, size.y * 0.49);
+    const defaultRadius = previewAsset
+      ? Math.max(1.1, maxDim * 2.15)
+      : embedded
+        ? Math.max(2.9, size.y * 2.06)
+        : Math.max(3.0, maxDim * 2.08);
 
     let yaw = embedded ? 0.04 : 0.25;
     let pitch = embedded ? 0.08 : 0.14;

@@ -60,11 +60,6 @@ export function SharedCaravanPanel({ caravan }: Props) {
         <TabList title="Softcore Shared Caravan" tabs={caravan.softcore_tabs} />
         <TabList title="Hardcore Shared Caravan" tabs={caravan.hardcore_tabs} />
       </div>
-      {caravan.sha256 && (
-        <div className="card" style={{ fontSize: 12, color: "var(--text-muted)" }}>
-          Source SHA-256: <code>{caravan.sha256}</code>
-        </div>
-      )}
     </div>
   );
 }

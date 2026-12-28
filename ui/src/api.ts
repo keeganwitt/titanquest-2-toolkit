@@ -151,6 +151,16 @@ export function getCharacter3DScene(
   });
 }
 
+export function getAsset3DPreview(
+  assetPath: string,
+  kind: "item" | "creature"
+): Promise<CharacterRenderScene> {
+  return invoke<CharacterRenderScene>("get_asset_3d_preview", {
+    assetPath,
+    kind,
+  });
+}
+
 export function listSoundtrack(): Promise<SoundtrackTrack[]> {
   return invoke<SoundtrackTrack[]>("list_soundtrack");
 }

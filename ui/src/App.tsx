@@ -42,8 +42,8 @@ import type {
   WorkspaceStatus,
 } from "./types";
 
-type TopSection = "character" | "caravan" | "planner" | "map_shrines" | "databases";
-type CharacterTab = "sheet" | "masteries" | "gear" | "backups";
+type TopSection = "character" | "caravan" | "planner" | "database";
+type CharacterTab = "sheet" | "masteries" | "gear" | "map_shrines" | "backups";
 
 export default function App() {
   const [status, setStatus] = useState<WorkspaceStatus | null>(null);
@@ -146,6 +146,7 @@ export default function App() {
 
   const handleSelectCharacter = async (id: string) => {
     setSelectedId(id);
+    setSection("character");
     setRenaming(false);
     setNotice(null);
     await loadSelected(id);
@@ -354,38 +355,40 @@ export default function App() {
         <main className="main-area">
           <div className="greek-divider" />
 
-          {/* Top-Level Section Bar (independent of character selection, matching Grim Dawn Toolkit) */}
           <nav className="top-section-bar">
-            <button
-              className={`top-section-btn ${section === "character" ? "active" : ""}`}
-              onClick={() => setSection("character")}
-            >
-              Character &amp; Respec
-            </button>
-            <button
-              className={`top-section-btn ${section === "caravan" ? "active" : ""}`}
-              onClick={() => setSection("caravan")}
-            >
-              Shared Caravan
-            </button>
-            <button
-              className={`top-section-btn ${section === "planner" ? "active" : ""}`}
-              onClick={() => setSection("planner")}
-            >
-              Build Planner
-            </button>
-            <button
-              className={`top-section-btn ${section === "map_shrines" ? "active" : ""}`}
-              onClick={() => setSection("map_shrines")}
-            >
-              World Map &amp; Shrines
-            </button>
-            <button
-              className={`top-section-btn ${section === "databases" ? "active" : ""}`}
-              onClick={() => setSection("databases")}
-            >
-              Databases
-            </button>
+            <div className="top-nav-group">
+              <span className="top-nav-label">Character</span>
+              <button
+                className={`top-section-btn ${section === "character" ? "active" : ""}`}
+                onClick={() => setSection("character")}
+              >
+                {character ? character.summary.name : "Select Character"}
+              </button>
+            </div>
+
+            <div className="top-nav-divider" />
+
+            <div className="top-nav-group">
+              <span className="top-nav-label">Account &amp; Tools</span>
+              <button
+                className={`top-section-btn ${section === "caravan" ? "active" : ""}`}
+                onClick={() => setSection("caravan")}
+              >
+                Shared Caravan
+              </button>
+              <button
+                className={`top-section-btn ${section === "planner" ? "active" : ""}`}
+                onClick={() => setSection("planner")}
+              >
+                Build Planner
+              </button>
+              <button
+                className={`top-section-btn ${section === "database" ? "active" : ""}`}
+                onClick={() => setSection("database")}
+              >
+                Database
+              </button>
+            </div>
           </nav>
 
           {gameRunning && (
@@ -529,7 +532,13 @@ export default function App() {
                       className={`tab-btn ${charTab === "gear" ? "active" : ""}`}
                       onClick={() => setCharTab("gear")}
                     >
-                      Equipment &amp; Bags ({character.equipment.length})
+                      Equipment &amp; Bags
+                    </button>
+                    <button
+                      className={`tab-btn ${charTab === "map_shrines" ? "active" : ""}`}
+                      onClick={() => setCharTab("map_shrines")}
+                    >
+                      Map &amp; Shrines
                     </button>
                     <button
                       className={`tab-btn ${charTab === "backups" ? "active" : ""}`}
@@ -568,6 +577,13 @@ export default function App() {
                         onPickInstallDir={() => void handlePickInstallDir()}
                       />
                     )}
+                    {charTab === "map_shrines" && (
+                      <WorldMapShrinesPanel
+                        database={referenceDb}
+                        character={character}
+                        onPickInstallDir={() => void handlePickInstallDir()}
+                      />
+                    )}
                     {charTab === "backups" && (
                       <BackupHistoryPanel
                         backups={backups}
@@ -585,9 +601,9 @@ export default function App() {
                     Select a Character
                   </h2>
                   <p>
-                    Pick a character from the sidebar to inspect or respec, or switch to{" "}
-                    <strong>Build Planner</strong>, <strong>World Map &amp; Shrines</strong>, or{" "}
-                    <strong>Databases</strong> above.
+                    Pick a character from the sidebar to inspect stats, respec, gear, or map
+                    shrines — or use <strong>Shared Caravan</strong>,{" "}
+                    <strong>Build Planner</strong>, or <strong>Database</strong> above.
                   </p>
                 </div>
               )}
@@ -618,17 +634,7 @@ export default function App() {
             </div>
           )}
 
-          {section === "map_shrines" && (
-            <div className="content-scroll">
-              <WorldMapShrinesPanel
-                database={referenceDb}
-                character={character}
-                onPickInstallDir={() => void handlePickInstallDir()}
-              />
-            </div>
-          )}
-
-          {section === "databases" && (
+          {section === "database" && (
             <div className="content-scroll">
               <CodexPanel database={referenceDb} character={character} />
             </div>

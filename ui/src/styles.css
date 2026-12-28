@@ -425,7 +425,7 @@ select {
 
 .hero-xp-fill {
   height: 100%;
-  background: linear-gradient(90deg, var(--aegean) 0%, var(--gold) 100%);
+  background: linear-gradient(90deg, var(--gold-dim) 0%, var(--gold-bright) 100%);
 }
 
 .hero-actions {
@@ -1443,10 +1443,34 @@ textarea {
 .top-section-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  align-items: center;
+  gap: 12px;
   padding: 10px 20px;
   background: linear-gradient(180deg, #131e30 0%, #0e1624 100%);
   border-bottom: 1px solid var(--border-bronze);
+}
+
+.top-nav-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.top-nav-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.9px;
+  color: var(--text-muted);
+  margin-right: 4px;
+}
+
+.top-nav-divider {
+  width: 1px;
+  height: 24px;
+  background: var(--border-bronze);
+  opacity: 0.7;
 }
 
 .top-section-btn {
@@ -1647,8 +1671,8 @@ textarea {
   height: 68px;
 }
 .tq2-gear-slot.slot-small {
-  width: 44px;
-  height: 44px;
+  width: 52px;
+  height: 46px;
 }
 .tq2-gear-slot.slot-belt {
   width: 96px;

@@ -28,6 +28,7 @@ export function SoundtrackPlayer({ tracks, onNotify, onError }: Props) {
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState(false);
   const [volume, setVolume] = useState(0.65);
+  const [muted, setMuted] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -55,8 +56,9 @@ export function SoundtrackPlayer({ tracks, onNotify, onError }: Props) {
   useEffect(() => {
     if (audioRef.current) {
       audioRef.current.volume = volume;
+      audioRef.current.muted = muted;
     }
-  }, [volume]);
+  }, [volume, muted]);
 
   const playTrack = async (track: SoundtrackTrack) => {
     setLoadingTrack(true);
@@ -241,14 +243,28 @@ export function SoundtrackPlayer({ tracks, onNotify, onError }: Props) {
         </div>
 
         <div className="st-right">
+          <button
+            type="button"
+            className={muted || volume === 0 ? "secondary" : ""}
+            onClick={() => setMuted((m) => !m)}
+            title={muted || volume === 0 ? "Unmute" : "Mute"}
+            aria-label={muted || volume === 0 ? "Unmute" : "Mute"}
+            style={{ padding: "4px 8px" }}
+          >
+            {muted || volume === 0 ? "🔇" : volume < 0.5 ? "🔉" : "🔊"}
+          </button>
           <input
             type="range"
             min={0}
             max={1}
             step={0.05}
-            value={volume}
-            onChange={(e) => setVolume(Number(e.target.value))}
-            title="Volume"
+            value={muted ? 0 : volume}
+            onChange={(e) => {
+              const next = Number(e.target.value);
+              setVolume(next);
+              if (next > 0 && muted) setMuted(false);
+            }}
+            title={muted ? "Muted" : `Volume ${Math.round(volume * 100)}%`}
             style={{ width: 84 }}
           />
           {currentTrack && (

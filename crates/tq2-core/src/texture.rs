@@ -321,6 +321,137 @@ pub fn game_path_to_iostore_uasset(game_path: &str) -> String {
     }
 }
 
+pub fn resolve_item_icon_path(archive: &IoStoreArchive, item_or_icon_path: &str) -> Option<String> {
+    if item_or_icon_path.starts_with("/Game/") || item_or_icon_path.starts_with("Game/") {
+        return Some(game_path_to_iostore_uasset(item_or_icon_path));
+    }
+
+    let low = item_or_icon_path.to_ascii_lowercase();
+    let (slot_folder, slot_kw) = if low.contains("armor_head") || low.contains("helmet") {
+        ("/helmet/", "helmet")
+    } else if low.contains("armor_shoulder") || low.contains("shoulders") {
+        ("/shoulder/", "shoulder")
+    } else if low.contains("armor_torso") || low.contains("torso") {
+        ("/torso/", "torso")
+    } else if low.contains("armor_arm") || low.contains("arms") {
+        ("/arm/", "arm")
+    } else if low.contains("armor_leg") || low.contains("legs") {
+        ("/leg/", "leg")
+    } else if low.contains("2h_axe") || low.contains("axe2h") {
+        ("/weapon/", "axe2h")
+    } else if low.contains("axe") {
+        ("/weapon/", "axe1h")
+    } else if low.contains("2h_sword") || low.contains("sword2h") {
+        ("/weapon/", "sword2h")
+    } else if low.contains("sword") {
+        ("/weapon/", "sword")
+    } else if low.contains("spear") {
+        ("/weapon/", "spear")
+    } else if low.contains("staff") {
+        ("/weapon/", "staff")
+    } else if low.contains("bow") {
+        ("/weapon/", "bow")
+    } else if low.contains("dagger") {
+        ("/weapon/", "dagger")
+    } else if low.contains("blunt") || low.contains("mace") || low.contains("hammer") {
+        ("/weapon/", "blunt")
+    } else if low.contains("shield") {
+        ("/weapon/", "shield")
+    } else if low.contains("ring") {
+        ("/", "ring")
+    } else if low.contains("necklace") || low.contains("amulet") {
+        ("/", "necklace")
+    } else if low.contains("waist") || low.contains("belt") {
+        ("/", "belt")
+    } else if low.contains("potion") {
+        ("/", "potion")
+    } else if low.contains("charm") || low.contains("relic") {
+        ("/", "charm")
+    } else {
+        ("/", "")
+    };
+
+    let candidates = archive.find_paths_matching(|p| {
+        let lp = p.to_ascii_lowercase();
+        if !lp.ends_with(".uasset") || !lp.contains("/t_icon_") {
+            return false;
+        }
+        let in_item_icons =
+            lp.contains("/item_icon_rendering/") || lp.contains("/ui/icons/items/") || lp.contains("/ui/icons/");
+        if !in_item_icons {
+            return false;
+        }
+        if !slot_kw.is_empty() {
+            lp.contains(slot_kw) || (slot_folder != "/" && lp.contains(slot_folder))
+        } else {
+            true
+        }
+    });
+    if candidates.is_empty() {
+        return None;
+    }
+
+    let archetype_kw = [
+        "knight",
+        "battlemage",
+        "ranger",
+        "scholar",
+        "fighter",
+        "rogue",
+        "mage",
+        "warden",
+        "tempest",
+    ]
+    .into_iter()
+    .find(|&kw| low.contains(kw));
+
+    const STOP: &[&str] = &[
+        "da", "armor", "weapon", "item", "normal", "physical", "startinggear", "jsondata",
+        "tq2", "items", "offhand", "heavy", "medium", "light", "t1", "t2", "t3", "t4",
+    ];
+    let mut tokens: Vec<&str> = low
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| t.len() >= 3 && !STOP.contains(t))
+        .collect();
+    if low.contains("knight") || low.contains("hoplite") {
+        tokens.push("soldier");
+    }
+
+    candidates.into_iter().max_by(|a, b| {
+        let score_of = |p: &str| -> usize {
+            let lp = p.to_ascii_lowercase();
+            let mut score = 0usize;
+            if lp.contains("/item_icon_rendering/") {
+                score += 6;
+            }
+            if slot_folder != "/" && lp.contains(slot_folder) {
+                score += 12;
+            }
+            if !slot_kw.is_empty() && lp.contains(slot_kw) {
+                score += 10;
+            }
+            if let Some(ak) = archetype_kw
+                && lp.contains(&format!("_{ak}_"))
+            {
+                score += 28;
+            }
+            for &tok in &tokens {
+                if lp.contains(tok) {
+                    score += 8;
+                }
+            }
+            if lp.contains("greek") {
+                score += 2;
+            }
+            if lp.contains("soldier_01") || lp.contains("_01") {
+                score += 2;
+            }
+            score
+        };
+        score_of(a).cmp(&score_of(b)).then_with(|| b.cmp(a))
+    })
+}
+
 pub fn index_skill_and_mastery_icon_paths(archive: &IoStoreArchive) -> HashMap<String, String> {
     let mut index = HashMap::new();
     let spell_paths = archive.find_paths_matching(|p| {

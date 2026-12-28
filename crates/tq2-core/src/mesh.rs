@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Tq2Error, Tq2Result};
 use crate::iostore::IoStoreArchive;
-use crate::texture::{decode_ue5_texture_from_archive, encode_rgba_to_png};
+use crate::texture::{
+    decode_ue5_texture_from_archive, encode_rgba_to_png, resolve_item_icon_path,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RenderMeshPart {
@@ -37,11 +39,15 @@ pub struct ExtractedGeometry {
 }
 
 pub fn extract_ue5_mesh_lod0(bytes: &[u8]) -> Tq2Result<ExtractedGeometry> {
-    extract_geometry_buffers(bytes)
+    extract_geometry_buffers(bytes, false)
 }
 
-fn extract_geometry_buffers(bytes: &[u8]) -> Tq2Result<ExtractedGeometry> {
-    let mut best_pos: Option<(usize, usize)> = None;
+pub fn extract_ue5_mesh_clean_lod(bytes: &[u8]) -> Tq2Result<ExtractedGeometry> {
+    extract_geometry_buffers(bytes, true)
+}
+
+fn extract_geometry_buffers(bytes: &[u8], prefer_lod1: bool) -> Tq2Result<ExtractedGeometry> {
+    let mut lods: Vec<(usize, usize)> = Vec::new();
     for i in 0..bytes.len().saturating_sub(16) {
         let stride = u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
         if stride != 12 {
@@ -61,19 +67,27 @@ fn extract_geometry_buffers(bytes: &[u8]) -> Tq2Result<ExtractedGeometry> {
         if !validate_vertex_sample(&bytes[data_start..data_end], nverts) {
             continue;
         }
-        if best_pos.is_none_or(|(_, best_n)| nverts > best_n) {
-            best_pos = Some((data_start, nverts));
-        }
+        lods.push((data_start, nverts));
     }
 
-    let (pos_start, nverts) = best_pos.ok_or_else(|| {
-        Tq2Error::InvalidGvas("No valid UE5 FPositionVertexBuffer found in mesh uasset".into())
-    })?;
+    if lods.is_empty() {
+        return Err(Tq2Error::InvalidGvas(
+            "No valid UE5 FPositionVertexBuffer found in mesh uasset".into(),
+        ));
+    }
+
+    // UE5 LOD0 on torso/shoulders embeds Chaos Cloth/body-cull proxy shells; LOD1 is clean.
+    lods.sort_by(|a, b| b.1.cmp(&a.1));
+    let (pos_start, nverts) = if prefer_lod1 && lods.len() >= 2 && lods[1].1 >= 120 {
+        lods[1]
+    } else {
+        lods[0]
+    };
 
     let uvs = extract_uvs_for_vertex_count(bytes, pos_start + nverts * 12, nverts)
         .unwrap_or_else(|| vec![0.0; nverts * 2]);
 
-    let (idx_start, dtype, idx_cnt) = find_skeletal_index_buffer(bytes, nverts)
+    let (idx_start, dtype, idx_cnt) = find_skeletal_index_buffer(bytes, pos_start, nverts)
         .or_else(|| find_static_index_buffer(bytes, nverts))
         .ok_or_else(|| {
             Tq2Error::InvalidGvas("No valid UE5 index buffer found in mesh uasset".into())
@@ -112,8 +126,14 @@ fn extract_geometry_buffers(bytes: &[u8]) -> Tq2Result<ExtractedGeometry> {
     })
 }
 
-fn find_skeletal_index_buffer(bytes: &[u8], nverts: usize) -> Option<(usize, usize, usize)> {
-    let mut best_idx: Option<(usize, usize, usize)> = None;
+// In UE5 USkeletalMesh, each LOD's FMultiSizeIndexContainer immediately precedes its FPositionVertexBuffer.
+fn find_skeletal_index_buffer(
+    bytes: &[u8],
+    pos_start: usize,
+    nverts: usize,
+) -> Option<(usize, usize, usize)> {
+    let mut best_before: Option<(usize, usize, usize, usize)> = None;
+    let mut best_any: Option<(usize, usize, usize)> = None;
     for i in 0..bytes.len().saturating_sub(12) {
         let dtype = bytes[i] as usize;
         if dtype != 2 && dtype != 4 {
@@ -132,11 +152,19 @@ fn find_skeletal_index_buffer(bytes: &[u8], nverts: usize) -> Option<(usize, usi
         if !validate_index_sample(&bytes[data_start..data_end], dtype, cnt, nverts) {
             continue;
         }
-        if best_idx.is_none_or(|(_, _, best_cnt)| cnt > best_cnt) {
-            best_idx = Some((data_start, dtype, cnt));
+        if data_end <= pos_start {
+            let dist = pos_start - data_end;
+            if best_before.is_none_or(|(best_dist, _, _, _)| dist < best_dist) {
+                best_before = Some((dist, data_start, dtype, cnt));
+            }
+        }
+        if best_any.is_none_or(|(_, _, best_cnt)| cnt > best_cnt) {
+            best_any = Some((data_start, dtype, cnt));
         }
     }
-    best_idx
+    best_before
+        .map(|(_, s, d, c)| (s, d, c))
+        .or(best_any)
 }
 
 // UE5 UStaticMesh FRawStaticIndexBuffer: b32Bit (u32), BulkSerialize(elem_sz=1, byte_len)
@@ -319,26 +347,145 @@ fn validate_index_sample(slice: &[u8], dtype: usize, cnt: usize, nverts: usize) 
     max_seen > 10
 }
 
+struct SampledPalette {
+    metal: [f32; 3],
+    leather: [f32; 3],
+    cloth: [f32; 3],
+}
+
+fn sample_palette_from_item_icon(
+    archive: &IoStoreArchive,
+    item_asset: &str,
+    is_unique: bool,
+    is_weapon: bool,
+) -> SampledPalette {
+    let fallback = SampledPalette {
+        metal: if is_unique {
+            [0.84, 0.68, 0.36]
+        } else {
+            [0.64, 0.66, 0.70]
+        },
+        leather: [0.44, 0.34, 0.27],
+        cloth: if is_weapon {
+            [0.44, 0.34, 0.26]
+        } else {
+            [0.48, 0.36, 0.31]
+        },
+    };
+
+    let Some(icon_vp) = resolve_item_icon_path(archive, item_asset) else {
+        return fallback;
+    };
+    let Ok(tex) = decode_ue5_texture_from_archive(archive, &icon_vp, 128) else {
+        return fallback;
+    };
+
+    let mut metal_sum = [0.0f64; 3];
+    let mut metal_n = 0u64;
+    let mut cloth_sum = [0.0f64; 3];
+    let mut cloth_n = 0u64;
+    let mut dark_sum = [0.0f64; 3];
+    let mut dark_n = 0u64;
+
+    for px in tex.rgba.chunks_exact(4) {
+        if px[3] < 180 {
+            continue;
+        }
+        let r = f64::from(px[0]) / 255.0;
+        let g = f64::from(px[1]) / 255.0;
+        let b = f64::from(px[2]) / 255.0;
+        let hi = r.max(g).max(b);
+        let lo = r.min(g).min(b);
+        let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        if lum < 0.08 {
+            continue;
+        }
+        let sat = if hi > 0.001 { (hi - lo) / hi } else { 0.0 };
+        if sat < 0.24 && lum > 0.22 {
+            metal_sum[0] += r;
+            metal_sum[1] += g;
+            metal_sum[2] += b;
+            metal_n += 1;
+        } else if sat >= 0.24 {
+            cloth_sum[0] += r;
+            cloth_sum[1] += g;
+            cloth_sum[2] += b;
+            cloth_n += 1;
+        } else {
+            dark_sum[0] += r;
+            dark_sum[1] += g;
+            dark_sum[2] += b;
+            dark_n += 1;
+        }
+    }
+
+    let avg = |sum: [f64; 3], n: u64, def: [f32; 3]| -> [f32; 3] {
+        if n < 20 {
+            return def;
+        }
+        // Normalize brightness slightly so dark shaded icon pixels don't crush the albedo texture.
+        let r = (sum[0] / n as f64) as f32;
+        let g = (sum[1] / n as f64) as f32;
+        let b = (sum[2] / n as f64) as f32;
+        let max_c = r.max(g).max(b).max(0.01);
+        let boost = if max_c < 0.45 { 0.52 / max_c } else { 1.05 };
+        [
+            (r * boost).clamp(0.15, 0.92),
+            (g * boost).clamp(0.15, 0.92),
+            (b * boost).clamp(0.15, 0.92),
+        ]
+    };
+
+    let metal = avg(metal_sum, metal_n, fallback.metal);
+    let cloth = avg(cloth_sum, cloth_n, avg(dark_sum, dark_n, fallback.cloth));
+    let leather = [
+        (cloth[0] * 0.78 + 0.08).clamp(0.18, 0.65),
+        (cloth[1] * 0.72 + 0.06).clamp(0.14, 0.55),
+        (cloth[2] * 0.68 + 0.05).clamp(0.12, 0.48),
+    ];
+
+    SampledPalette {
+        metal,
+        leather,
+        cloth,
+    }
+}
+
 fn decode_albedo_data_url(
     archive: &IoStoreArchive,
     tex_path: &str,
+    item_asset: &str,
     is_unique: bool,
     is_weapon: bool,
 ) -> Option<String> {
     let mut decoded = decode_ue5_texture_from_archive(archive, tex_path, 512).ok()?;
 
-    // TQ2 armor/weapon *_a textures are grayscale dyeable bases; tint using *_id mask when present.
-    let mut max_chroma = 0u8;
+    // TQ2 armor/weapon *_a textures are low-chroma dyeable bases; tint using *_mask + *_id
+    // with real colors sampled from the item's own UE5-rendered Item_Icon_Rendering icon.
+    let mut chroma_sum = 0u64;
+    let mut sample_count = 0u64;
     for px in decoded.rgba.chunks_exact(4).step_by(7) {
         let hi = px[0].max(px[1]).max(px[2]);
         let lo = px[0].min(px[1]).min(px[2]);
-        max_chroma = max_chroma.max(hi - lo);
+        chroma_sum += u64::from(hi - lo);
+        sample_count += 1;
     }
+    let avg_chroma = chroma_sum / sample_count.max(1);
 
-    if max_chroma < 32 {
+    if avg_chroma < 28 {
         let id_path = tex_path.replace("_a.uasset", "_id.uasset");
+        let mask_path = tex_path.replace("_a.uasset", "_mask.uasset");
         let id_tex = decode_ue5_texture_from_archive(archive, &id_path, decoded.width).ok();
-        apply_greek_material_tint(&mut decoded.rgba, decoded.width, decoded.height, id_tex.as_ref(), is_unique, is_weapon);
+        let mask_tex = decode_ue5_texture_from_archive(archive, &mask_path, decoded.width).ok();
+        let palette = sample_palette_from_item_icon(archive, item_asset, is_unique, is_weapon);
+        apply_greek_material_tint(
+            &mut decoded.rgba,
+            decoded.width,
+            decoded.height,
+            mask_tex.as_ref(),
+            id_tex.as_ref(),
+            &palette,
+        );
     }
 
     let png = encode_rgba_to_png(decoded.width, decoded.height, &decoded.rgba).ok()?;
@@ -350,28 +497,13 @@ fn apply_greek_material_tint(
     rgba: &mut [u8],
     width: u32,
     height: u32,
+    mask_tex: Option<&crate::texture::DecodedTexture>,
     id_tex: Option<&crate::texture::DecodedTexture>,
-    is_unique: bool,
-    is_weapon: bool,
+    palette: &SampledPalette,
 ) {
-    let primary: [f32; 3] = if is_weapon {
-        if is_unique {
-            [0.92, 0.76, 0.40]
-        } else {
-            [0.78, 0.80, 0.84]
-        }
-    } else if is_unique {
-        [0.92, 0.74, 0.38]
-    } else {
-        [0.80, 0.64, 0.42]
-    };
-    let secondary: [f32; 3] = [0.52, 0.34, 0.22];
-    let cloth: [f32; 3] = if is_unique {
-        [0.24, 0.44, 0.62]
-    } else {
-        [0.64, 0.24, 0.22]
-    };
-    let neutral: [f32; 3] = [0.68, 0.58, 0.46];
+    let metal = palette.metal;
+    let leather = palette.leather;
+    let cloth = palette.cloth;
 
     for y in 0..height {
         for x in 0..width {
@@ -381,31 +513,48 @@ fn apply_greek_material_tint(
                 + f32::from(rgba[idx + 2]) * 0.114)
                 / 255.0;
 
-            let tint = if let Some(id) = id_tex {
+            let metal_w = mask_tex.map_or(0.65, |m| {
+                let mx = ((x as u64 * m.width as u64) / width.max(1) as u64) as u32;
+                let my = ((y as u64 * m.height as u64) / height.max(1) as u64) as u32;
+                let mi = ((my * m.width + mx) * 4) as usize;
+                let r_ok = ((f32::from(m.rgba[mi]) - 110.0) / 80.0).clamp(0.0, 1.0);
+                // Smoothly blend metal vs rough cloth/leather to avoid blotchy patches on weathered steel.
+                let smooth = ((195.0 - f32::from(m.rgba[mi + 2])) / 55.0).clamp(0.0, 1.0);
+                r_ok * smooth
+            });
+
+            let non_metal = if let Some(id) = id_tex {
                 let ix = ((x as u64 * id.width as u64) / width.max(1) as u64) as u32;
                 let iy = ((y as u64 * id.height as u64) / height.max(1) as u64) as u32;
                 let ii = ((iy * id.width + ix) * 4) as usize;
                 let r = f32::from(id.rgba[ii]) / 255.0;
                 let g = f32::from(id.rgba[ii + 1]) / 255.0;
                 let b = f32::from(id.rgba[ii + 2]) / 255.0;
-                let sum = r + g + b;
-                if sum > 0.15 {
-                    [
-                        (primary[0] * r + secondary[0] * g + cloth[0] * b) / sum,
-                        (primary[1] * r + secondary[1] * g + cloth[1] * b) / sum,
-                        (primary[2] * r + secondary[2] * g + cloth[2] * b) / sum,
-                    ]
+                if b > r && b > g && b > 0.35 {
+                    cloth
+                } else if g > r && g > 0.30 {
+                    leather
                 } else {
-                    neutral
+                    [
+                        cloth[0] * 0.55 + leather[0] * 0.45,
+                        cloth[1] * 0.55 + leather[1] * 0.45,
+                        cloth[2] * 0.55 + leather[2] * 0.45,
+                    ]
                 }
             } else {
-                primary
+                leather
             };
 
-            let boost = (lum * 1.25).clamp(0.0, 1.0);
-            rgba[idx] = (boost * tint[0] * 255.0).round().clamp(0.0, 255.0) as u8;
-            rgba[idx + 1] = (boost * tint[1] * 255.0).round().clamp(0.0, 255.0) as u8;
-            rgba[idx + 2] = (boost * tint[2] * 255.0).round().clamp(0.0, 255.0) as u8;
+            let tint = [
+                metal[0] * metal_w + non_metal[0] * (1.0 - metal_w),
+                metal[1] * metal_w + non_metal[1] * (1.0 - metal_w),
+                metal[2] * metal_w + non_metal[2] * (1.0 - metal_w),
+            ];
+
+            let shade = (lum * 1.12).clamp(0.0, 1.0);
+            rgba[idx] = (shade * tint[0] * 255.0).round().clamp(0.0, 255.0) as u8;
+            rgba[idx + 1] = (shade * tint[1] * 255.0).round().clamp(0.0, 255.0) as u8;
+            rgba[idx + 2] = (shade * tint[2] * 255.0).round().clamp(0.0, 255.0) as u8;
         }
     }
 }
@@ -420,6 +569,12 @@ fn find_albedo_texture_for_mesh(archive: &IoStoreArchive, mesh_path: &str) -> Op
         .unwrap_or("")
         .to_ascii_lowercase();
     let mesh_tokens = extract_meaningful_tokens(&mesh_stem);
+    let slot_kw = ["helmet", "shoulder", "torso", "arm", "leg"]
+        .into_iter()
+        .find(|&kw| mesh_stem.contains(kw));
+    let tier_kw = ["_t1", "_t2", "_t3", "_t4"]
+        .into_iter()
+        .find(|&kw| mesh_stem.contains(kw));
 
     let candidates = archive.find_paths_matching(|p| {
         let lp = p.to_ascii_lowercase();
@@ -431,16 +586,31 @@ fn find_albedo_texture_for_mesh(archive: &IoStoreArchive, mesh_path: &str) -> Op
 
     candidates
         .into_iter()
-        .max_by_key(|p| {
-            let stem = p
-                .rsplit_once('/')
-                .map(|(_, f)| f)
-                .unwrap_or(p)
-                .to_ascii_lowercase();
-            mesh_tokens
-                .iter()
-                .filter(|t| stem.contains(t.as_str()))
-                .count()
+        .max_by(|a, b| {
+            let score_of = |p: &str| -> usize {
+                let stem = p
+                    .rsplit_once('/')
+                    .map(|(_, f)| f)
+                    .unwrap_or(p)
+                    .to_ascii_lowercase();
+                let mut score = mesh_tokens
+                    .iter()
+                    .filter(|t| stem.contains(t.as_str()))
+                    .count()
+                    * 4;
+                if let Some(sk) = slot_kw
+                    && stem.contains(sk)
+                {
+                    score += 30;
+                }
+                if let Some(tk) = tier_kw
+                    && stem.contains(tk)
+                {
+                    score += 8;
+                }
+                score
+            };
+            score_of(a).cmp(&score_of(b)).then_with(|| b.cmp(a))
         })
 }
 
@@ -489,7 +659,7 @@ pub fn build_character_render_scene(
 
     if let Some((vp, tex_opt, geom)) = body_loaded {
         let base_texture_url =
-            tex_opt.and_then(|tp| decode_albedo_data_url(archive, tp, false, false));
+            tex_opt.and_then(|tp| decode_albedo_data_url(archive, tp, "", false, false));
         parts.push(RenderMeshPart {
             id: "body".to_string(),
             slot: "body".to_string(),
@@ -498,9 +668,9 @@ pub fn build_character_render_scene(
             uvs: geom.uvs,
             indices: geom.indices,
             base_texture_url,
-            color: [0.76, 0.60, 0.48],
+            color: [0.64, 0.42, 0.30],
             roughness: 0.78,
-            metalness: 0.03,
+            metalness: 0.02,
             offset: [0.0, 0.0, 0.0],
             rotation: [0.0, 0.0, 0.0],
             scale: if has_armor {
@@ -522,7 +692,7 @@ pub fn build_character_render_scene(
             positions: geom.positions,
             uvs: geom.uvs,
             indices: geom.indices,
-            base_texture_url: decode_albedo_data_url(archive, underwear_tex, false, false),
+            base_texture_url: decode_albedo_data_url(archive, underwear_tex, "", false, false),
             color: [0.72, 0.66, 0.58],
             roughness: 0.82,
             metalness: 0.04,
@@ -530,6 +700,62 @@ pub fn build_character_render_scene(
             rotation: [0.0, 0.0, 0.0],
             scale: [1.0, 1.0, 1.0],
         });
+    }
+
+    // Add Greek warrior beard (male) or hair (female without helmet)
+    if is_male {
+        let beard_path = archive
+            .find_paths_matching(|p| {
+                let lp = p.to_ascii_lowercase();
+                lp.contains("/character/human/male/")
+                    && lp.contains("beard")
+                    && lp.contains("/sk_")
+                    && lp.ends_with(".uasset")
+                    && !lp.contains("template")
+            })
+            .into_iter()
+            .min();
+        if let Some(bp) = beard_path
+            && let Ok(raw) = archive.read_file_by_path(&bp)
+            && let Ok(geom) = extract_ue5_mesh_lod0(&raw)
+        {
+            parts.push(RenderMeshPart {
+                id: "beard".to_string(),
+                slot: "beard".to_string(),
+                asset_path: bp,
+                positions: geom.positions,
+                uvs: geom.uvs,
+                indices: geom.indices,
+                base_texture_url: None,
+                color: [0.32, 0.16, 0.09],
+                roughness: 0.90,
+                metalness: 0.02,
+                offset: [0.0, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0],
+                scale: [1.0, 1.0, 1.0],
+            });
+        }
+    } else if !equipped_by_slot.contains_key("head") {
+        let hair_path = "TQ2/Content/TQ2/Character/Human/Female/Hair/sk_human_female_hair_01.uasset";
+        if let Ok(raw) = archive.read_file_by_path(hair_path)
+            && let Ok(geom) = extract_ue5_mesh_lod0(&raw)
+        {
+            parts.push(RenderMeshPart {
+                id: "hair".to_string(),
+                slot: "hair".to_string(),
+                asset_path: hair_path.to_string(),
+                positions: geom.positions,
+                uvs: geom.uvs,
+                indices: geom.indices,
+                base_texture_url: None,
+                color: [0.28, 0.18, 0.13],
+                roughness: 0.84,
+                metalness: 0.04,
+                offset: [0.0, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0],
+                scale: [1.0, 1.0, 1.0],
+            });
+        }
     }
 
     // 2. Equipped Armor Slots (head, shoulders, torso, arms, legs)
@@ -575,12 +801,17 @@ pub fn build_character_render_scene(
         let Ok(raw) = archive.read_file_by_path(&vp) else {
             continue;
         };
-        let Ok(geom) = extract_ue5_mesh_lod0(&raw) else {
+        let use_clean_lod = slot_id == "torso" || slot_id == "shoulders";
+        let Ok(geom) = (if use_clean_lod {
+            extract_ue5_mesh_clean_lod(&raw)
+        } else {
+            extract_ue5_mesh_lod0(&raw)
+        }) else {
             continue;
         };
         let is_unique = item_asset.to_ascii_lowercase().contains("unique");
         let tex_url = find_albedo_texture_for_mesh(archive, &vp)
-            .and_then(|tp| decode_albedo_data_url(archive, &tp, is_unique, false));
+            .and_then(|tp| decode_albedo_data_url(archive, &tp, item_asset, is_unique, false));
         parts.push(RenderMeshPart {
             id: slot_id.to_string(),
             slot: slot_id.to_string(),
@@ -601,15 +832,10 @@ pub fn build_character_render_scene(
     // 3. Main Hand Weapon (UStaticMesh sm_*, assembling modular head+handle parts)
     if let Some(w1_asset) = equipped_by_slot.get("weapon1_main") {
         let is_unique = w1_asset.to_ascii_lowercase().contains("unique");
-        for (idx, vp) in resolve_weapon_meshes(archive, w1_asset).into_iter().enumerate() {
-            let Ok(raw) = archive.read_file_by_path(&vp) else {
-                continue;
-            };
-            let Ok(geom) = extract_ue5_mesh_lod0(&raw) else {
-                continue;
-            };
+        let loaded = load_aligned_weapon_parts(archive, w1_asset);
+        for (idx, (vp, geom)) in loaded.into_iter().enumerate() {
             let tex_url = find_albedo_texture_for_mesh(archive, &vp)
-                .and_then(|tp| decode_albedo_data_url(archive, &tp, is_unique, true));
+                .and_then(|tp| decode_albedo_data_url(archive, &tp, w1_asset, is_unique, true));
             parts.push(RenderMeshPart {
                 id: format!("weapon1_main_{idx}"),
                 slot: "weapon1_main".to_string(),
@@ -618,11 +844,11 @@ pub fn build_character_render_scene(
                 uvs: geom.uvs,
                 indices: geom.indices,
                 base_texture_url: tex_url,
-                color: [0.78, 0.78, 0.82],
-                roughness: 0.34,
-                metalness: 0.72,
+                color: [0.58, 0.60, 0.64],
+                roughness: 0.36,
+                metalness: 0.68,
                 offset: [if is_male { 0.64 } else { 0.56 }, 0.94, 0.08],
-                rotation: [0.22, -0.15, 0.42],
+                rotation: [0.18, -0.15, 0.42],
                 scale: [1.0, 1.0, 1.0],
             });
         }
@@ -632,15 +858,10 @@ pub fn build_character_render_scene(
     if let Some(w2_asset) = equipped_by_slot.get("weapon1_off") {
         let is_shield = w2_asset.to_ascii_lowercase().contains("shield");
         let is_unique = w2_asset.to_ascii_lowercase().contains("unique");
-        for (idx, vp) in resolve_weapon_meshes(archive, w2_asset).into_iter().enumerate() {
-            let Ok(raw) = archive.read_file_by_path(&vp) else {
-                continue;
-            };
-            let Ok(geom) = extract_ue5_mesh_lod0(&raw) else {
-                continue;
-            };
+        let loaded = load_aligned_weapon_parts(archive, w2_asset);
+        for (idx, (vp, geom)) in loaded.into_iter().enumerate() {
             let tex_url = find_albedo_texture_for_mesh(archive, &vp)
-                .and_then(|tp| decode_albedo_data_url(archive, &tp, is_unique, !is_shield));
+                .and_then(|tp| decode_albedo_data_url(archive, &tp, w2_asset, is_unique, !is_shield));
             parts.push(RenderMeshPart {
                 id: format!("weapon1_off_{idx}"),
                 slot: "weapon1_off".to_string(),
@@ -650,12 +871,12 @@ pub fn build_character_render_scene(
                 indices: geom.indices,
                 base_texture_url: tex_url,
                 color: if is_shield {
-                    [0.82, 0.66, 0.38]
+                    [0.72, 0.58, 0.34]
                 } else {
-                    [0.78, 0.78, 0.82]
+                    [0.58, 0.60, 0.64]
                 },
                 roughness: 0.38,
-                metalness: 0.68,
+                metalness: 0.64,
                 offset: [if is_male { -0.64 } else { -0.56 }, 0.96, 0.10],
                 rotation: if is_shield {
                     [0.0, 0.45, 0.0]
@@ -668,6 +889,162 @@ pub fn build_character_render_scene(
     }
 
     Ok(CharacterRenderScene { is_male, parts })
+}
+
+pub fn build_asset_preview_scene(
+    archive: &IoStoreArchive,
+    asset_path: &str,
+    kind: &str,
+) -> Tq2Result<CharacterRenderScene> {
+    let mut parts = Vec::new();
+    let low = asset_path.to_ascii_lowercase();
+
+    if kind == "creature" {
+        if let Some(vp) = resolve_creature_mesh(archive, asset_path)
+            && let Ok(raw) = archive.read_file_by_path(&vp)
+            && let Ok(geom) = extract_ue5_mesh_lod0(&raw)
+        {
+            let tex_url = find_albedo_texture_for_mesh(archive, &vp)
+                .and_then(|tp| decode_albedo_data_url(archive, &tp, "", false, false));
+            parts.push(RenderMeshPart {
+                id: "creature_0".to_string(),
+                slot: "creature".to_string(),
+                asset_path: vp,
+                positions: geom.positions,
+                uvs: geom.uvs,
+                indices: geom.indices,
+                base_texture_url: tex_url,
+                color: [0.68, 0.62, 0.54],
+                roughness: 0.72,
+                metalness: 0.14,
+                offset: [0.0, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0],
+                scale: [1.0, 1.0, 1.0],
+            });
+        }
+        return Ok(CharacterRenderScene {
+            is_male: true,
+            parts,
+        });
+    }
+
+    // Item preview: weapon/shield or armor piece
+    let is_unique = low.contains("unique");
+    if low.contains("weapon") || low.contains("shield") || low.contains("axe") || low.contains("sword") || low.contains("spear") || low.contains("staff") || low.contains("bow") || low.contains("dagger") || low.contains("blunt") {
+        let is_shield = low.contains("shield");
+        for (idx, (vp, geom)) in load_aligned_weapon_parts(archive, asset_path)
+            .into_iter()
+            .enumerate()
+        {
+            let tex_url = find_albedo_texture_for_mesh(archive, &vp)
+                .and_then(|tp| decode_albedo_data_url(archive, &tp, asset_path, is_unique, !is_shield));
+            parts.push(RenderMeshPart {
+                id: format!("item_{idx}"),
+                slot: "item".to_string(),
+                asset_path: vp,
+                positions: geom.positions,
+                uvs: geom.uvs,
+                indices: geom.indices,
+                base_texture_url: tex_url,
+                color: [0.68, 0.70, 0.74],
+                roughness: 0.36,
+                metalness: 0.64,
+                offset: [0.0, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0],
+                scale: [1.0, 1.0, 1.0],
+            });
+        }
+    } else if low.contains("armor") || low.contains("helmet") || low.contains("torso") || low.contains("shoulder") || low.contains("arm") || low.contains("leg") {
+        let (slot_id, prefixes): (&str, &[&str]) = if low.contains("head") || low.contains("helmet") {
+            ("head", &["sk_human_helmet_"])
+        } else if low.contains("shoulder") {
+            ("shoulders", &["sk_male_shoulder_", "sk_human_shoulder_"])
+        } else if low.contains("torso") {
+            ("torso", &["sk_male_torso_", "sk_human_torso_"])
+        } else if low.contains("arm") {
+            ("arms", &["sk_male_arm_", "sk_human_arm_"])
+        } else {
+            ("legs", &["sk_male_leg_", "sk_human_leg_"])
+        };
+        if let Some(vp) = resolve_armor_mesh(archive, slot_id, prefixes, asset_path)
+            && let Ok(raw) = archive.read_file_by_path(&vp)
+            && let Ok(geom) = (if slot_id == "torso" || slot_id == "shoulders" {
+                extract_ue5_mesh_clean_lod(&raw)
+            } else {
+                extract_ue5_mesh_lod0(&raw)
+            })
+        {
+            let tex_url = find_albedo_texture_for_mesh(archive, &vp)
+                .and_then(|tp| decode_albedo_data_url(archive, &tp, asset_path, is_unique, false));
+            parts.push(RenderMeshPart {
+                id: "item_0".to_string(),
+                slot: slot_id.to_string(),
+                asset_path: vp,
+                positions: geom.positions,
+                uvs: geom.uvs,
+                indices: geom.indices,
+                base_texture_url: tex_url,
+                color: [0.68, 0.64, 0.56],
+                roughness: 0.52,
+                metalness: 0.45,
+                offset: [0.0, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0],
+                scale: [1.0, 1.0, 1.0],
+            });
+        }
+    }
+
+    Ok(CharacterRenderScene {
+        is_male: true,
+        parts,
+    })
+}
+
+fn resolve_creature_mesh(archive: &IoStoreArchive, creature_asset: &str) -> Option<String> {
+    let tokens = extract_meaningful_tokens(creature_asset);
+    let candidates = archive.find_paths_matching(|p| {
+        let lp = p.to_ascii_lowercase();
+        lp.contains("/character/")
+            && !lp.contains("/character/human/armor/")
+            && !lp.contains("/character/human/weapon/")
+            && (lp.contains("/sk_") || lp.contains("/sm_"))
+            && lp.ends_with(".uasset")
+            && !lp.contains("template")
+            && !lp.contains("volume")
+            && !lp.contains("ragdoll")
+            && !lp.contains("physics")
+    });
+    if candidates.is_empty() {
+        return None;
+    }
+
+    let best = candidates.into_iter().max_by(|a, b| {
+        let score_of = |p: &str| -> usize {
+            let lp = p.to_ascii_lowercase();
+            let mut score = 0usize;
+            for tok in &tokens {
+                if lp.contains(tok.as_str()) {
+                    score += 12;
+                }
+            }
+            if lp.contains("/sk_") {
+                score += 4;
+            }
+            if lp.contains("base") || lp.contains("body") {
+                score += 2;
+            }
+            score
+        };
+        score_of(a).cmp(&score_of(b)).then_with(|| b.cmp(a))
+    })?;
+
+    // Require at least one meaningful creature token match so unrelated meshes aren't shown.
+    let low_best = best.to_ascii_lowercase();
+    if tokens.iter().any(|t| low_best.contains(t.as_str())) {
+        Some(best)
+    } else {
+        None
+    }
 }
 
 fn extract_meaningful_tokens(s: &str) -> Vec<String> {
@@ -715,28 +1092,90 @@ fn resolve_armor_mesh(
         return None;
     }
 
-    let tokens = extract_meaningful_tokens(item_asset);
+    let low_item = item_asset.to_ascii_lowercase();
+    let mut tokens = extract_meaningful_tokens(item_asset);
+    if low_item.contains("knight") || low_item.contains("hoplite") {
+        tokens.push("soldier".to_string());
+    }
+    let want_t1 = low_item.contains("startinggear") || low_item.contains("_t1") || !low_item.contains("_t");
     let preferred_prefix = prefixes[0];
 
     candidates
         .into_iter()
-        .max_by_key(|p| {
-            let lp = p.to_ascii_lowercase();
-            let file = lp.rsplit_once('/').map(|(_, f)| f).unwrap_or(&lp);
-            let mut score = 0usize;
-            if file.starts_with(preferred_prefix) {
-                score += 4;
-            }
-            for tok in &tokens {
-                if lp.contains(tok.as_str()) {
-                    score += 10;
+        .max_by(|a, b| {
+            let score_of = |p: &str| -> usize {
+                let lp = p.to_ascii_lowercase();
+                let file = lp.rsplit_once('/').map(|(_, f)| f).unwrap_or(&lp);
+                let mut score = 0usize;
+                if file.starts_with(preferred_prefix) {
+                    score += 4;
+                }
+                for tok in &tokens {
+                    if lp.contains(tok.as_str()) {
+                        score += 10;
+                    }
+                }
+                if want_t1 && (lp.contains("_01") || lp.contains("_t1")) {
+                    score += 6;
+                }
+                if lp.contains("greek") {
+                    score += 2;
+                }
+                score
+            };
+            // Break ties by lexicographically smallest path (01/t1 before 17/t3).
+            score_of(a).cmp(&score_of(b)).then_with(|| b.cmp(a))
+        })
+}
+
+fn load_aligned_weapon_parts(
+    archive: &IoStoreArchive,
+    item_asset: &str,
+) -> Vec<(String, ExtractedGeometry)> {
+    let mut loaded: Vec<(String, ExtractedGeometry)> = resolve_weapon_meshes(archive, item_asset)
+        .into_iter()
+        .filter_map(|vp| {
+            let raw = archive.read_file_by_path(&vp).ok()?;
+            let geom = extract_ue5_mesh_lod0(&raw).ok()?;
+            Some((vp, geom))
+        })
+        .collect();
+
+    // Modular UE5 weapon heads sit at local Y=0 while shafts extend upward to handle_max_y;
+    // translate head/blade parts to the top of the paired shaft in weapon-local space.
+    let handle_max_y = loaded
+        .iter()
+        .find(|(vp, _)| {
+            let lp = vp.to_ascii_lowercase();
+            lp.contains("_base_") || lp.contains("_handle_") || lp.contains("_shaft_")
+        })
+        .map(|(_, g)| {
+            g.positions
+                .chunks_exact(3)
+                .map(|c| c[1])
+                .fold(f32::MIN, f32::max)
+        });
+
+    if let Some(top_y) = handle_max_y
+        && top_y > 0.30
+    {
+        for (vp, geom) in &mut loaded {
+            let lp = vp.to_ascii_lowercase();
+            if lp.contains("_head_") || lp.contains("_blade_") {
+                let head_max_y = geom
+                    .positions
+                    .chunks_exact(3)
+                    .map(|c| c[1])
+                    .fold(f32::MIN, f32::max);
+                let shift_y = (top_y - head_max_y - 0.03).max(0.0);
+                for c in geom.positions.chunks_exact_mut(3) {
+                    c[1] += shift_y;
                 }
             }
-            if lp.contains("greek") {
-                score += 1;
-            }
-            score
-        })
+        }
+    }
+
+    loaded
 }
 
 fn resolve_weapon_meshes(archive: &IoStoreArchive, item_asset: &str) -> Vec<String> {
@@ -754,12 +1193,40 @@ fn resolve_weapon_meshes(archive: &IoStoreArchive, item_asset: &str) -> Vec<Stri
                 && !lp.contains("template")
                 && lp != primary.to_ascii_lowercase()
         });
-        // Add companion modular base/handle/shaft part from the same weapon folder if present.
         if let Some(companion) = siblings.into_iter().find(|p| {
             let lp = p.to_ascii_lowercase();
             lp.contains("_base_") || lp.contains("_handle_") || lp.contains("_shaft_")
         }) {
             out.push(companion);
+        } else if primary.to_ascii_lowercase().contains("_head_")
+            || primary.to_ascii_lowercase().contains("_blade_")
+        {
+            // Pair a matching shaft/base handle from the same weapon category (e.g. Axe2h/Axe1H).
+            let category = primary
+                .split('/')
+                .skip_while(|s| !s.eq_ignore_ascii_case("weapon"))
+                .nth(1)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !category.is_empty() {
+                let needle = format!("/weapon/{category}/");
+                if let Some(handle) = archive
+                    .find_paths_matching(|p| {
+                        let lp = p.to_ascii_lowercase();
+                        lp.contains(&needle)
+                            && lp.contains("/sm_")
+                            && lp.ends_with(".uasset")
+                            && !lp.contains("template")
+                            && (lp.contains("_base_")
+                                || lp.contains("_handle_")
+                                || lp.contains("_shaft_"))
+                    })
+                    .into_iter()
+                    .min()
+                {
+                    out.push(handle);
+                }
+            }
         }
     }
     out

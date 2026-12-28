@@ -200,11 +200,12 @@ pub fn discover_save_roots(
         push_unique(local, "Local AppData SaveGames", "local_appdata");
     }
     if let Some(inst) = install_dir {
-        push_unique(
-            inst.join("TQ2").join("Saved").join("SaveGames"),
-            "Install Saved/SaveGames",
-            "install_dir",
-        );
+        let inst_saves = inst.join("TQ2").join("Saved").join("SaveGames");
+        if !scan_characters(&inst_saves).is_empty()
+            || inst_saves.join("PublicCrossCharacterSaveData.sav").is_file()
+        {
+            push_unique(inst_saves, "Install Saved/SaveGames", "install_dir");
+        }
     }
 
     out
