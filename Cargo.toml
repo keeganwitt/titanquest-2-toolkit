@@ -15,3 +15,9 @@ opt-level = 3
 
 [profile.dev.package.png]
 opt-level = 3
+
+[profile.dev.package.oozextract]
+opt-level = 3
+
+[profile.dev.package.bcn-decode]
+opt-level = 3

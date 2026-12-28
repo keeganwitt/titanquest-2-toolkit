@@ -7,9 +7,18 @@ use serde::{Deserialize, Serialize};
 const STEAM_APP_ID_TQ2: &str = "1154030";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveRootCandidate {
+    pub path: PathBuf,
+    pub label: String,
+    pub kind: String,
+    pub character_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveredEnvironment {
     pub install_dir: Option<PathBuf>,
     pub save_dir: Option<PathBuf>,
+    pub save_roots: Vec<SaveRootCandidate>,
     pub game_version: Option<String>,
     pub has_shared_caravan: bool,
     pub character_ids: Vec<String>,
@@ -159,6 +168,48 @@ pub fn scan_characters(save_dir: &Path) -> Vec<CharacterFileSet> {
         .collect()
 }
 
+pub fn discover_save_roots(
+    install_dir: Option<&Path>,
+    custom_save_dir: Option<&Path>,
+) -> Vec<SaveRootCandidate> {
+    let mut out: Vec<SaveRootCandidate> = Vec::new();
+    let mut push_unique = |path: PathBuf, label: &str, kind: &str| {
+        if !path.is_dir() {
+            return;
+        }
+        let norm = path.to_string_lossy().to_ascii_lowercase();
+        if out
+            .iter()
+            .any(|r| r.path.to_string_lossy().to_ascii_lowercase() == norm)
+        {
+            return;
+        }
+        let character_count = scan_characters(&path).len();
+        out.push(SaveRootCandidate {
+            path,
+            label: label.to_string(),
+            kind: kind.to_string(),
+            character_count,
+        });
+    };
+
+    if let Some(custom) = custom_save_dir {
+        push_unique(custom.to_path_buf(), "Custom Save Folder", "custom");
+    }
+    if let Some(local) = default_save_dir() {
+        push_unique(local, "Local AppData SaveGames", "local_appdata");
+    }
+    if let Some(inst) = install_dir {
+        push_unique(
+            inst.join("TQ2").join("Saved").join("SaveGames"),
+            "Install Saved/SaveGames",
+            "install_dir",
+        );
+    }
+
+    out
+}
+
 pub fn discover_environment(
     custom_install_dir: Option<&Path>,
     custom_save_dir: Option<&Path>,
@@ -171,6 +222,7 @@ pub fn discover_environment(
         .filter(|p| p.is_dir())
         .map(Path::to_path_buf)
         .or_else(default_save_dir);
+    let save_roots = discover_save_roots(install_dir.as_deref(), custom_save_dir);
 
     let game_version = install_dir
         .as_deref()
@@ -186,6 +238,7 @@ pub fn discover_environment(
     DiscoveredEnvironment {
         install_dir,
         save_dir,
+        save_roots,
         game_version,
         has_shared_caravan,
         character_ids,

@@ -3,11 +3,12 @@ use std::path::Path;
 
 use tempfile::tempdir;
 use tq2_core::{
-    BackupManager, CharacterEdits, GrimSaveDocument, GvasFile, LocalizationStore,
-    MasteryRespecDraft, ReferenceDatabase, RespecRequest, Tq2Error, apply_respec_with_backup,
-    default_save_dir, delete_inventory_item_with_backup, discover_install_dir,
-    extract_soundtrack_ogg, list_soundtrack_tracks, load_character_detail,
-    load_detailed_masteries, load_shared_caravan, scan_characters,
+    BackupManager, BuildInput, CharacterEdits, GrimSaveDocument, GvasFile, LocalizationStore,
+    MasteryRespecDraft, ReferenceDatabase, RespecRequest, SharedBuild, Tq2Error,
+    apply_respec_with_backup, build_input_from_character, calculate_build,
+    decode_build_share_code, default_save_dir, delete_inventory_item_with_backup,
+    discover_install_dir, encode_build_share_code, extract_soundtrack_ogg, list_soundtrack_tracks,
+    load_character_detail, load_detailed_masteries, load_shared_caravan, scan_characters,
     transfer_item_between_characters, verify_saving_manifest,
 };
 
@@ -360,4 +361,115 @@ fn reference_codex_respec_inventory_and_soundtrack() {
             );
         }
     }
+}
+
+#[test]
+fn speculative_build_planner_and_share_code_round_trip() {
+    let loc = discover_install_dir()
+        .map(|d| LocalizationStore::load_from_install(&d))
+        .unwrap_or_default();
+    let db = discover_install_dir().map(|d| ReferenceDatabase::load_from_install(&d, &loc));
+
+    let mut input = BuildInput {
+        level: 30,
+        bonus_attribute_points: 4,
+        masteries: vec!["warfare".to_string(), "storm".to_string()],
+        might: 24,
+        knowledge: 14,
+        agility: 10,
+        vigor: 12,
+        ..Default::default()
+    };
+    input.divinity.insert("warfare".to_string(), 12);
+    input.divinity.insert("storm".to_string(), 6);
+    input.active_ranks.insert("warfare:LeapSlam".to_string(), 8);
+    input
+        .passive_ranks
+        .insert("warfare:WeaponProficiency".to_string(), 6);
+    input.selected_modifiers.insert(
+        "warfare:LeapSlam".to_string(),
+        vec!["CooldownCharge".to_string(), "EnhancedStagger".to_string()],
+    );
+    input.equipped_items.insert(
+        "weapon1_main".to_string(),
+        "/JsonData/TQ2/Items/1h_sword_unique/da_weapon_1h_sword_unique_t1_atlanteansabre_cold"
+            .to_string(),
+    );
+    input.slot_socketables.insert(
+        "weapon1_main".to_string(),
+        "/JsonData/TQ2/Items/relic/da_socket_relic_achilles_01".to_string(),
+    );
+
+    let stats = calculate_build(&input, db.as_ref(), &loc);
+    assert_eq!(stats.class_title, "Tempest");
+    assert_eq!(stats.fitness, 34);
+    assert_eq!(stats.cunning, 24);
+    assert_eq!(stats.resolve, 38);
+    assert_eq!(stats.equipped_count, 1);
+    assert_eq!(stats.socketed_count, 1);
+    assert!(stats.warnings.is_empty(), "Unexpected warnings: {:?}", stats.warnings);
+
+    let shared = SharedBuild {
+        title: "Tempest Leap Striker".to_string(),
+        input: input.clone(),
+    };
+    let code = encode_build_share_code(&shared).unwrap();
+    println!("Encoded TQ2B1 share code ({} chars): {code}", code.len());
+    assert!(code.starts_with("TQ2B1:"));
+
+    let with_whitespace = format!("  {}\n  ", code);
+    let decoded = decode_build_share_code(&with_whitespace).unwrap();
+    assert_eq!(decoded, shared);
+
+    assert!(decode_build_share_code("INVALID:abc").is_err());
+    assert!(decode_build_share_code("TQ2B1:not-valid-zlib!!!").is_err());
+
+    if let Some(save_dir) = default_save_dir() {
+        let chars = scan_characters(&save_dir);
+        if let Some(first) = chars.first() {
+            let det = load_character_detail(first, &loc).unwrap();
+            let dm = load_detailed_masteries(first, &loc).ok();
+            let imported = build_input_from_character(&det, dm.as_ref());
+            assert_eq!(imported.level, det.attributes.level as u32);
+            assert!(!imported.equipped_items.is_empty());
+        }
+    }
+}
+
+#[test]
+fn missing_and_corrupted_files_fallback_gracefully() {
+    let tmp = tempdir().unwrap();
+
+    // 1. Missing / empty game installation
+    let fake_install = tmp.path().join("NoGameHere");
+    fs::create_dir_all(&fake_install).unwrap();
+    let loc = LocalizationStore::load_from_install(&fake_install);
+    assert_eq!(loc.entry_count(), 0);
+    assert!(tq2_core::IoStoreArchive::open_from_install(&fake_install).is_err());
+    assert!(list_soundtrack_tracks(&fake_install).unwrap().is_empty());
+    let db = ReferenceDatabase::load_from_install(&fake_install, &loc);
+    assert_eq!(db.items.len(), 0);
+
+    // 2. Corrupted character save & corrupted shared caravan
+    let bad_saves = tmp.path().join("CorruptSaves");
+    fs::create_dir_all(&bad_saves).unwrap();
+    fs::write(
+        bad_saves.join("CorruptHero_2026-01-01--00-00-00_Header.sav"),
+        b"NOT_A_VALID_GVAS_FILE_12345",
+    )
+    .unwrap();
+    fs::write(
+        bad_saves.join("PublicCrossCharacterSaveData.sav"),
+        b"GVAS\x03\x00\x00\x00TRUNCATED",
+    )
+    .unwrap();
+
+    let scanned = scan_characters(&bad_saves);
+    assert_eq!(scanned.len(), 1);
+    assert!(tq2_core::load_character_list_item(&scanned[0], &loc).is_err());
+    assert!(load_shared_caravan(&bad_saves).is_err());
+
+    // 3. Corrupted / unsupported mesh bytes return Err cleanly
+    assert!(tq2_core::extract_ue5_mesh_lod0(b"garbage mesh bytes").is_err());
+    assert!(tq2_core::extract_ue5_mesh_lod0(&[]).is_err());
 }

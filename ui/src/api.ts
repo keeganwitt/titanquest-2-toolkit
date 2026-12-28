@@ -2,17 +2,23 @@ import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   BackupEntry,
+  BuildInput,
+  BuildStatsSummary,
   CharacterDetail,
   CharacterEdits,
-  CharacterListItem,
+  CharacterRenderScene,
+  CharacterScanReport,
   DetailedMasteryState,
+  MasteryIconBundle,
   ReferenceDatabase,
   RenameResult,
   RespecRequest,
+  SharedBuild,
   SharedCaravanSummary,
   SoundtrackTrack,
   TransferResult,
   WorkspaceStatus,
+  WorldMapPayload,
 } from "./types";
 
 export function getWorkspaceStatus(): Promise<WorkspaceStatus> {
@@ -29,8 +35,8 @@ export function setCustomPaths(
   });
 }
 
-export function listCharacters(): Promise<CharacterListItem[]> {
-  return invoke<CharacterListItem[]>("list_characters");
+export function listCharacters(): Promise<CharacterScanReport> {
+  return invoke<CharacterScanReport>("list_characters");
 }
 
 export function loadCharacter(characterId: string): Promise<CharacterDetail> {
@@ -93,6 +99,56 @@ export function getSharedCaravan(): Promise<SharedCaravanSummary> {
 
 export function getReferenceDatabase(): Promise<ReferenceDatabase> {
   return invoke<ReferenceDatabase>("get_reference_database");
+}
+
+export function calculateSpeculativeBuild(
+  input: BuildInput
+): Promise<BuildStatsSummary> {
+  return invoke<BuildStatsSummary>("calculate_speculative_build", { input });
+}
+
+export function importCharacterToPlanner(
+  characterId: string
+): Promise<SharedBuild> {
+  return invoke<SharedBuild>("import_character_to_planner", { characterId });
+}
+
+export function encodeShareCode(shared: SharedBuild): Promise<string> {
+  return invoke<string>("encode_share_code", { shared });
+}
+
+export function decodeShareCode(code: string): Promise<SharedBuild> {
+  return invoke<SharedBuild>("decode_share_code", { code });
+}
+
+export function getMasteryIconBundle(
+  masteryId: string,
+  activeKeys: string[],
+  passiveKeys: string[]
+): Promise<MasteryIconBundle> {
+  return invoke<MasteryIconBundle>("get_mastery_icon_bundle", {
+    masteryId,
+    activeKeys,
+    passiveKeys,
+  });
+}
+
+export function getItemIcon(gamePath: string): Promise<string | null> {
+  return invoke<string | null>("get_item_icon", { gamePath });
+}
+
+export function getWorldMap(): Promise<WorldMapPayload> {
+  return invoke<WorldMapPayload>("get_world_map");
+}
+
+export function getCharacter3DScene(
+  equippedBySlot: Record<string, string>,
+  isMale: boolean
+): Promise<CharacterRenderScene> {
+  return invoke<CharacterRenderScene>("get_character_3d_scene", {
+    equippedBySlot,
+    isMale,
+  });
 }
 
 export function listSoundtrack(): Promise<SoundtrackTrack[]> {

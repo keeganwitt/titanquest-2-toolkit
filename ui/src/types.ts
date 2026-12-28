@@ -1,6 +1,14 @@
+export interface SaveRootCandidate {
+  path: string;
+  label: string;
+  kind: string;
+  character_count: number;
+}
+
 export interface DiscoveredEnvironment {
   install_dir: string | null;
   save_dir: string | null;
+  save_roots: SaveRootCandidate[];
   game_version: string | null;
   has_shared_caravan: boolean;
   character_ids: string[];
@@ -299,4 +307,118 @@ export interface SoundtrackTrack {
   sample_rate: number;
   channels: number;
   duration_seconds: number;
+}
+
+export interface BuildInput {
+  level: number;
+  bonus_attribute_points: number;
+  masteries: string[];
+  divinity: Record<string, number>;
+  might: number;
+  knowledge: number;
+  agility: number;
+  vigor: number;
+  active_ranks: Record<string, number>;
+  passive_ranks: Record<string, number>;
+  selected_modifiers: Record<string, string[]>;
+  equipped_items: Record<string, string>;
+  slot_socketables: Record<string, string>;
+}
+
+export interface SharedBuild {
+  title: string;
+  input: BuildInput;
+}
+
+export interface PointBudget {
+  spent: number;
+  available: number;
+  remaining: number;
+}
+
+export interface ResolvedGearSlot {
+  slot_id: string;
+  slot_label: string;
+  item_path: string | null;
+  item_name: string | null;
+  item_category: string | null;
+  is_unique: boolean;
+  socketable_path: string | null;
+  socketable_name: string | null;
+}
+
+export interface BuildStatsSummary {
+  class_title: string;
+  class_description: string;
+  level: number;
+  might: number;
+  knowledge: number;
+  agility: number;
+  vigor: number;
+  fitness: number;
+  cunning: number;
+  resolve: number;
+  estimated_health: number;
+  estimated_energy: number;
+  attribute_budget: PointBudget;
+  active_budget: PointBudget;
+  passive_budget: PointBudget;
+  divinity_budget: PointBudget;
+  total_modifiers_selected: number;
+  equipped_count: number;
+  unique_count: number;
+  socketed_count: number;
+  gear_slots: ResolvedGearSlot[];
+  warnings: string[];
+}
+
+export interface MasteryIconBundle {
+  mastery_id: string;
+  emblem_url: string | null;
+  skill_icons: Record<string, string>;
+}
+
+export interface WorldMapPayload {
+  width: number;
+  height: number;
+  tile_cols: number;
+  tile_rows: number;
+  min_x: number;
+  max_x: number;
+  min_y: number;
+  max_y: number;
+  tiles_decoded: number;
+  image_data_url: string;
+}
+
+export interface RenderMeshPart {
+  id: string;
+  slot: string;
+  asset_path: string;
+  positions: number[];
+  uvs: number[];
+  indices: number[];
+  base_texture_url: string | null;
+  color: [number, number, number];
+  roughness: number;
+  metalness: number;
+  offset: [number, number, number];
+  rotation: [number, number, number];
+  scale: [number, number, number];
+}
+
+export interface CharacterRenderScene {
+  is_male: boolean;
+  parts: RenderMeshPart[];
+}
+
+export interface UnreadableCharacter {
+  id: string;
+  header_file: string;
+  error: string;
+}
+
+export interface CharacterScanReport {
+  characters: CharacterListItem[];
+  unreadable: UnreadableCharacter[];
 }

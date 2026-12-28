@@ -146,7 +146,7 @@ export function CharacterSheetPanel({
         <div className="stat-editor-grid">
           <StatStepper
             label="Unspent Attribute Points"
-            hint="m_CharacterAP"
+            hint="Available points to spend on attributes"
             value={draft.unspent_ap}
             disabled={saving}
             onChange={(v) => setDraft({ ...draft, unspent_ap: v })}
@@ -181,7 +181,7 @@ export function CharacterSheetPanel({
           />
           <StatStepper
             label="Gold"
-            hint="Currency Pouch (da_item_gold)"
+            hint="Carried gold coins"
             value={draft.gold}
             step={100}
             disabled={saving}
@@ -196,21 +196,21 @@ export function CharacterSheetPanel({
         <div className="stat-editor-grid">
           <StatStepper
             label="Active Skill Points"
-            hint="Mastery.ActivePoints"
+            hint="Available points for active skills & modifiers"
             value={draft.unspent_active_points}
             disabled={saving}
             onChange={(v) => setDraft({ ...draft, unspent_active_points: v })}
           />
           <StatStepper
             label="Passive Skill Points"
-            hint="Mastery.PassivePoints"
+            hint="Available points for passive skills"
             value={draft.unspent_passive_points}
             disabled={saving}
             onChange={(v) => setDraft({ ...draft, unspent_passive_points: v })}
           />
           <StatStepper
             label="Mastery Tier Points"
-            hint="Mastery.MasteryPoints"
+            hint="Available points for mastery divinity tiers"
             value={draft.unspent_mastery_points}
             disabled={saving}
             onChange={(v) => setDraft({ ...draft, unspent_mastery_points: v })}

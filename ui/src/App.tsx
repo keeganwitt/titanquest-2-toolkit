@@ -19,6 +19,7 @@ import {
   transferInventoryItem,
 } from "./api";
 import { BackupHistoryPanel } from "./components/BackupHistoryPanel";
+import { BuildPlannerPanel } from "./components/BuildPlannerPanel";
 import { CharacterSheetPanel } from "./components/CharacterSheetPanel";
 import { CharacterSidebar, formatPlayTime } from "./components/CharacterSidebar";
 import { CodexPanel } from "./components/CodexPanel";
@@ -26,6 +27,7 @@ import { EquipmentBagsPanel } from "./components/EquipmentBagsPanel";
 import { MasteriesPanel } from "./components/MasteriesPanel";
 import { SharedCaravanPanel } from "./components/SharedCaravanPanel";
 import { SoundtrackPlayer } from "./components/SoundtrackPlayer";
+import { WorldMapShrinesPanel } from "./components/WorldMapShrinesPanel";
 import type {
   BackupEntry,
   CharacterDetail,
@@ -36,23 +38,29 @@ import type {
   RespecRequest,
   SharedCaravanSummary,
   SoundtrackTrack,
+  UnreadableCharacter,
   WorkspaceStatus,
 } from "./types";
 
-type ActiveTab = "sheet" | "gear" | "masteries" | "caravan" | "codex" | "backups";
+type TopSection = "character" | "caravan" | "planner" | "map_shrines" | "databases";
+type CharacterTab = "sheet" | "masteries" | "gear" | "backups";
 
 export default function App() {
   const [status, setStatus] = useState<WorkspaceStatus | null>(null);
   const [characters, setCharacters] = useState<CharacterListItem[]>([]);
+  const [unreadableChars, setUnreadableChars] = useState<UnreadableCharacter[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [character, setCharacter] = useState<CharacterDetail | null>(null);
   const [detailedMasteries, setDetailedMasteries] =
     useState<DetailedMasteryState | null>(null);
   const [caravan, setCaravan] = useState<SharedCaravanSummary | null>(null);
+  const [caravanError, setCaravanError] = useState<string | null>(null);
   const [backups, setBackups] = useState<BackupEntry[]>([]);
   const [referenceDb, setReferenceDb] = useState<ReferenceDatabase | null>(null);
   const [soundtrackTracks, setSoundtrackTracks] = useState<SoundtrackTrack[]>([]);
-  const [activeTab, setActiveTab] = useState<ActiveTab>("sheet");
+
+  const [section, setSection] = useState<TopSection>("character");
+  const [charTab, setCharTab] = useState<CharacterTab>("sheet");
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -84,16 +92,26 @@ export default function App() {
       setLoading(true);
       setError(null);
       try {
-        const [ws, chars, car, tracks, db] = await Promise.all([
+        let nextCaravanErr: string | null = null;
+        const [ws, scanReport, car, tracks, db] = await Promise.all([
           getWorkspaceStatus(),
-          listCharacters(),
-          getSharedCaravan(),
+          listCharacters().catch((e) => {
+            setError(`Could not scan saves: ${String(e)}`);
+            return { characters: [], unreadable: [] };
+          }),
+          getSharedCaravan().catch((e) => {
+            nextCaravanErr = String(e);
+            return null;
+          }),
           listSoundtrack().catch(() => []),
           getReferenceDatabase().catch(() => null),
         ]);
+        const chars = scanReport.characters;
         setStatus(ws);
         setCharacters(chars);
+        setUnreadableChars(scanReport.unreadable);
         setCaravan(car);
+        setCaravanError(nextCaravanErr);
         setSoundtrackTracks(tracks);
         setReferenceDb(db);
 
@@ -133,9 +151,7 @@ export default function App() {
     await loadSelected(id);
   };
 
-  const handlePickSaveDir = async () => {
-    const dir = await pickFolder("Select Titan Quest II SaveGames Folder");
-    if (!dir) return;
+  const handleSelectSaveRoot = async (dir: string) => {
     setLoading(true);
     try {
       await setCustomPaths(status?.environment.install_dir ?? null, dir);
@@ -146,6 +162,12 @@ export default function App() {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handlePickSaveDir = async () => {
+    const dir = await pickFolder("Select Titan Quest II SaveGames Folder");
+    if (!dir) return;
+    await handleSelectSaveRoot(dir);
   };
 
   const handlePickInstallDir = async () => {
@@ -319,16 +341,52 @@ export default function App() {
         <CharacterSidebar
           status={status}
           characters={characters}
+          unreadable={unreadableChars}
           selectedId={selectedId}
           loading={loading}
           onSelect={handleSelectCharacter}
           onRefresh={() => void refreshAll(selectedId)}
+          onSelectSaveRoot={(dir) => void handleSelectSaveRoot(dir)}
           onPickSaveDir={() => void handlePickSaveDir()}
           onPickInstallDir={() => void handlePickInstallDir()}
         />
 
         <main className="main-area">
           <div className="greek-divider" />
+
+          {/* Top-Level Section Bar (independent of character selection, matching Grim Dawn Toolkit) */}
+          <nav className="top-section-bar">
+            <button
+              className={`top-section-btn ${section === "character" ? "active" : ""}`}
+              onClick={() => setSection("character")}
+            >
+              Character &amp; Respec
+            </button>
+            <button
+              className={`top-section-btn ${section === "caravan" ? "active" : ""}`}
+              onClick={() => setSection("caravan")}
+            >
+              Shared Caravan
+            </button>
+            <button
+              className={`top-section-btn ${section === "planner" ? "active" : ""}`}
+              onClick={() => setSection("planner")}
+            >
+              Build Planner
+            </button>
+            <button
+              className={`top-section-btn ${section === "map_shrines" ? "active" : ""}`}
+              onClick={() => setSection("map_shrines")}
+            >
+              World Map &amp; Shrines
+            </button>
+            <button
+              className={`top-section-btn ${section === "databases" ? "active" : ""}`}
+              onClick={() => setSection("databases")}
+            >
+              Databases
+            </button>
+          </nav>
 
           {gameRunning && (
             <div className="banner warn">
@@ -354,197 +412,225 @@ export default function App() {
             </div>
           )}
 
-          {character ? (
+          {section === "character" && (
             <>
-              <header className="hero-header">
-                <div className="hero-identity">
-                  {character.summary.portrait_data_url ? (
-                    <img
-                      src={character.summary.portrait_data_url}
-                      alt={character.summary.name}
-                      className="hero-portrait"
-                    />
-                  ) : (
-                    <div className="hero-portrait" />
-                  )}
-                  <div>
-                    <div className="hero-name-row">
-                      {renaming ? (
-                        <div className="rename-inline">
-                          <input
-                            value={renameDraft}
-                            onChange={(e) => setRenameDraft(e.target.value)}
-                            maxLength={32}
-                            disabled={saving}
-                          />
-                          <button
-                            className="primary"
-                            disabled={saving || gameRunning}
-                            onClick={() => void handleRenameSubmit()}
-                          >
-                            Save Name
-                          </button>
-                          <button
-                            disabled={saving}
-                            onClick={() => {
-                              setRenaming(false);
-                              setRenameDraft(character.summary.name);
-                            }}
-                          >
-                            Cancel
-                          </button>
-                        </div>
+              {character ? (
+                <>
+                  <header className="hero-header">
+                    <div className="hero-identity">
+                      {character.summary.portrait_data_url ? (
+                        <img
+                          src={character.summary.portrait_data_url}
+                          alt={character.summary.name}
+                          className="hero-portrait"
+                        />
                       ) : (
-                        <>
-                          <h2 className="hero-name">{character.summary.name}</h2>
-                          <button
-                            disabled={saving || gameRunning}
-                            onClick={() => setRenaming(true)}
-                            style={{ fontSize: 12, padding: "4px 9px" }}
-                          >
-                            Rename
-                          </button>
-                        </>
+                        <div className="hero-portrait" />
                       )}
+                      <div>
+                        <div className="hero-name-row">
+                          {renaming ? (
+                            <div className="rename-inline">
+                              <input
+                                value={renameDraft}
+                                onChange={(e) => setRenameDraft(e.target.value)}
+                                maxLength={32}
+                                disabled={saving}
+                              />
+                              <button
+                                className="primary"
+                                disabled={saving || gameRunning}
+                                onClick={() => void handleRenameSubmit()}
+                              >
+                                Save Name
+                              </button>
+                              <button
+                                disabled={saving}
+                                onClick={() => {
+                                  setRenaming(false);
+                                  setRenameDraft(character.summary.name);
+                                }}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <h2 className="hero-name">{character.summary.name}</h2>
+                              <button
+                                disabled={saving || gameRunning}
+                                onClick={() => setRenaming(true)}
+                                style={{ fontSize: 12, padding: "4px 9px" }}
+                              >
+                                Rename
+                              </button>
+                            </>
+                          )}
+                        </div>
+
+                        <div className="hero-sub">
+                          <span>
+                            Level <strong>{character.attributes.level}</strong>{" "}
+                            {character.summary.mastery_title}
+                          </span>
+                          <span>
+                            Gold:{" "}
+                            <strong style={{ color: "var(--gold-bright)" }}>
+                              {character.gold.toLocaleString()}
+                            </strong>
+                          </span>
+                          <span>
+                            Play Time: {formatPlayTime(character.summary.play_time_seconds)}
+                          </span>
+                          <span>
+                            Kills: {character.meta_stats.kill_counter.toLocaleString()}
+                          </span>
+                        </div>
+
+                        <div
+                          className="hero-xp-bar"
+                          title={`Level XP progress: ${Math.round(character.attributes.level_progress * 100)}%`}
+                        >
+                          <div
+                            className="hero-xp-fill"
+                            style={{
+                              width: `${Math.min(100, Math.max(0, character.attributes.level_progress * 100))}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
                     </div>
 
-                    <div className="hero-sub">
-                      <span>
-                        Level <strong>{character.attributes.level}</strong>{" "}
-                        {character.summary.mastery_title}
-                      </span>
-                      <span>
-                        Gold:{" "}
-                        <strong style={{ color: "var(--gold-bright)" }}>
-                          {character.gold.toLocaleString()}
-                        </strong>
-                      </span>
-                      <span>
-                        Play Time: {formatPlayTime(character.summary.play_time_seconds)}
-                      </span>
-                      <span>
-                        Kills: {character.meta_stats.kill_counter.toLocaleString()}
-                      </span>
+                    <div className="hero-actions">
+                      <button
+                        className="secondary"
+                        disabled={saving}
+                        onClick={() => void handleCreateBackup()}
+                      >
+                        Snapshot Backup
+                      </button>
                     </div>
+                  </header>
 
-                    <div
-                      className="hero-xp-bar"
-                      title={`Level XP progress: ${Math.round(character.attributes.level_progress * 100)}%`}
+                  <nav className="tab-bar">
+                    <button
+                      className={`tab-btn ${charTab === "sheet" ? "active" : ""}`}
+                      onClick={() => setCharTab("sheet")}
                     >
-                      <div
-                        className="hero-xp-fill"
-                        style={{
-                          width: `${Math.min(100, Math.max(0, character.attributes.level_progress * 100))}%`,
-                        }}
+                      Character &amp; Stats
+                    </button>
+                    <button
+                      className={`tab-btn ${charTab === "masteries" ? "active" : ""}`}
+                      onClick={() => setCharTab("masteries")}
+                    >
+                      Masteries &amp; Respec
+                    </button>
+                    <button
+                      className={`tab-btn ${charTab === "gear" ? "active" : ""}`}
+                      onClick={() => setCharTab("gear")}
+                    >
+                      Equipment &amp; Bags ({character.equipment.length})
+                    </button>
+                    <button
+                      className={`tab-btn ${charTab === "backups" ? "active" : ""}`}
+                      onClick={() => setCharTab("backups")}
+                    >
+                      Restore History ({backups.length})
+                    </button>
+                  </nav>
+
+                  <div className="content-scroll">
+                    {charTab === "sheet" && (
+                      <CharacterSheetPanel
+                        character={character}
+                        gameRunning={gameRunning}
+                        saving={saving}
+                        onApplyEdits={handleApplyEdits}
                       />
-                    </div>
+                    )}
+                    {charTab === "masteries" && (
+                      <MasteriesPanel
+                        character={character}
+                        detailed={detailedMasteries}
+                        gameRunning={gameRunning}
+                        saving={saving}
+                        onApplyRespec={handleApplyRespec}
+                      />
+                    )}
+                    {charTab === "gear" && (
+                      <EquipmentBagsPanel
+                        character={character}
+                        allCharacters={characters}
+                        gameRunning={gameRunning}
+                        saving={saving}
+                        onDeleteItem={handleDeleteItem}
+                        onTransferItem={handleTransferItem}
+                        onPickInstallDir={() => void handlePickInstallDir()}
+                      />
+                    )}
+                    {charTab === "backups" && (
+                      <BackupHistoryPanel
+                        backups={backups}
+                        gameRunning={gameRunning}
+                        busy={saving}
+                        onCreateBackup={handleCreateBackup}
+                        onRestoreBackup={handleRestoreBackup}
+                      />
+                    )}
                   </div>
+                </>
+              ) : (
+                <div className="empty-state" style={{ marginTop: 80 }}>
+                  <h2 style={{ fontFamily: "var(--font-display)", color: "var(--gold)" }}>
+                    Select a Character
+                  </h2>
+                  <p>
+                    Pick a character from the sidebar to inspect or respec, or switch to{" "}
+                    <strong>Build Planner</strong>, <strong>World Map &amp; Shrines</strong>, or{" "}
+                    <strong>Databases</strong> above.
+                  </p>
                 </div>
-
-                <div className="hero-actions">
-                  <button
-                    className="secondary"
-                    disabled={saving}
-                    onClick={() => void handleCreateBackup()}
-                  >
-                    Snapshot Backup
-                  </button>
-                </div>
-              </header>
-
-              <nav className="tab-bar">
-                <button
-                  className={`tab-btn ${activeTab === "sheet" ? "active" : ""}`}
-                  onClick={() => setActiveTab("sheet")}
-                >
-                  Character &amp; Stats
-                </button>
-                <button
-                  className={`tab-btn ${activeTab === "masteries" ? "active" : ""}`}
-                  onClick={() => setActiveTab("masteries")}
-                >
-                  Masteries &amp; Respec
-                </button>
-                <button
-                  className={`tab-btn ${activeTab === "gear" ? "active" : ""}`}
-                  onClick={() => setActiveTab("gear")}
-                >
-                  Equipment &amp; Bags ({character.equipment.length})
-                </button>
-                <button
-                  className={`tab-btn ${activeTab === "caravan" ? "active" : ""}`}
-                  onClick={() => setActiveTab("caravan")}
-                >
-                  Shared Caravan
-                </button>
-                <button
-                  className={`tab-btn ${activeTab === "codex" ? "active" : ""}`}
-                  onClick={() => setActiveTab("codex")}
-                >
-                  Codex
-                </button>
-                <button
-                  className={`tab-btn ${activeTab === "backups" ? "active" : ""}`}
-                  onClick={() => setActiveTab("backups")}
-                >
-                  Backups ({backups.length})
-                </button>
-              </nav>
-
-              <div className="content-scroll">
-                {activeTab === "sheet" && (
-                  <CharacterSheetPanel
-                    character={character}
-                    gameRunning={gameRunning}
-                    saving={saving}
-                    onApplyEdits={handleApplyEdits}
-                  />
-                )}
-                {activeTab === "masteries" && (
-                  <MasteriesPanel
-                    character={character}
-                    detailed={detailedMasteries}
-                    gameRunning={gameRunning}
-                    saving={saving}
-                    onApplyRespec={handleApplyRespec}
-                  />
-                )}
-                {activeTab === "gear" && (
-                  <EquipmentBagsPanel
-                    character={character}
-                    allCharacters={characters}
-                    gameRunning={gameRunning}
-                    saving={saving}
-                    onDeleteItem={handleDeleteItem}
-                    onTransferItem={handleTransferItem}
-                  />
-                )}
-                {activeTab === "caravan" && (
-                  <SharedCaravanPanel caravan={caravan} />
-                )}
-                {activeTab === "codex" && (
-                  <CodexPanel database={referenceDb} character={character} />
-                )}
-                {activeTab === "backups" && (
-                  <BackupHistoryPanel
-                    backups={backups}
-                    gameRunning={gameRunning}
-                    busy={saving}
-                    onCreateBackup={handleCreateBackup}
-                    onRestoreBackup={handleRestoreBackup}
-                  />
-                )}
-              </div>
+              )}
             </>
-          ) : (
-            <div className="empty-state" style={{ marginTop: 80 }}>
-              <h2 style={{ fontFamily: "var(--font-display)", color: "var(--gold)" }}>
-                No Character Selected
-              </h2>
-              <p>
-                Select a Titan Quest II character from the sidebar or point the toolkit to your{" "}
-                <code>SaveGames</code> directory.
-              </p>
+          )}
+
+          {section === "caravan" && (
+            <div className="content-scroll">
+              {caravanError && (
+                <div className="banner error" style={{ marginBottom: 12 }}>
+                  Could not load Shared Caravan (<code>PublicCrossCharacterSaveData.sav</code> may
+                  be corrupted or from a newer game version): {caravanError}
+                </div>
+              )}
+              <SharedCaravanPanel caravan={caravan} />
+            </div>
+          )}
+
+          {section === "planner" && (
+            <div className="content-scroll">
+              <BuildPlannerPanel
+                database={referenceDb}
+                character={character}
+                onNotify={(msg) => setNotice(msg)}
+                onError={(err) => setError(err)}
+                onPickInstallDir={() => void handlePickInstallDir()}
+              />
+            </div>
+          )}
+
+          {section === "map_shrines" && (
+            <div className="content-scroll">
+              <WorldMapShrinesPanel
+                database={referenceDb}
+                character={character}
+                onPickInstallDir={() => void handlePickInstallDir()}
+              />
+            </div>
+          )}
+
+          {section === "databases" && (
+            <div className="content-scroll">
+              <CodexPanel database={referenceDb} character={character} />
             </div>
           )}
         </main>

@@ -5,6 +5,7 @@ import type {
   MasteryRespecDraft,
   RespecRequest,
 } from "../types";
+import { SkillTreeCanvas, type TreeSkillNode } from "./SkillTreeCanvas";
 
 interface Props {
   character: CharacterDetail;
@@ -35,7 +36,6 @@ export function MasteriesPanel({
   const [slotDivinity, setSlotDivinity] = useState<Record<number, number>>({});
   const [activeRanks, setActiveRanks] = useState<Record<number, Record<number, number>>>({});
   const [passiveRanks, setPassiveRanks] = useState<Record<number, Record<number, number>>>({});
-  const [activeSubTab, setActiveSubTab] = useState<Record<number, "actives" | "passives">>({});
 
   useEffect(() => {
     if (!detailed) return;
@@ -124,7 +124,10 @@ export function MasteriesPanel({
           <div>
             <h2 className="card-title">Mastery &amp; Skill Respec Studio</h2>
             <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>
-              Class Title: <strong style={{ color: "var(--gold-bright)" }}>{character.summary.mastery_title}</strong>
+              Class Title:{" "}
+              <strong style={{ color: "var(--gold-bright)" }}>
+                {character.summary.mastery_title}
+              </strong>
             </div>
           </div>
           <div className="hero-actions">
@@ -133,7 +136,6 @@ export function MasteriesPanel({
               className="danger"
               disabled={saving || gameRunning}
               onClick={() => void onApplyRespec(buildRequest(true))}
-              title="Refund all invested active, passive, and mastery points back into unspent pools"
             >
               Full Skill Refund
             </button>
@@ -164,199 +166,102 @@ export function MasteriesPanel({
         </div>
       </section>
 
-      <div className="panel-grid">
-        {detailed.masteries.map((slot) => {
-          const selectedMastery = slotMasteries[slot.slot_index] ?? "";
-          const isSwitched = selectedMastery !== (slot.mastery_id ?? "");
-          const tab = activeSubTab[slot.slot_index] ?? "actives";
-          const divVal = slotDivinity[slot.slot_index] ?? slot.invested_mastery_points;
+      {detailed.masteries.map((slot) => {
+        const selectedMastery = slotMasteries[slot.slot_index] ?? "";
+        const isSwitched = selectedMastery !== (slot.mastery_id ?? "");
+        const divVal = slotDivinity[slot.slot_index] ?? slot.invested_mastery_points;
 
-          return (
-            <section key={slot.slot_index} className="card">
-              <div className="card-header">
-                <h3 className="card-title">
-                  Mastery Slot {slot.slot_index + 1}: {slot.display_name}
-                </h3>
-                <select
-                  value={selectedMastery}
-                  disabled={saving}
-                  onChange={(e) =>
-                    setSlotMasteries({
-                      ...slotMasteries,
-                      [slot.slot_index]: e.target.value,
-                    })
-                  }
-                >
-                  {MASTERY_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
+        const activeNodes: TreeSkillNode[] = slot.actives.map((ab) => ({
+          id: `a-${ab.index}`,
+          skillKey: ab.skill_key,
+          name: ab.display_name,
+          description: ab.description,
+          rank: activeRanks[slot.slot_index]?.[ab.index] ?? ab.invested_points,
+          isPassive: false,
+          modifierCount: ab.modifier_count,
+        }));
+
+        const passiveNodes: TreeSkillNode[] = slot.passives.map((pa) => ({
+          id: `p-${pa.index}`,
+          skillKey: pa.skill_key,
+          name: pa.display_name,
+          description: pa.description,
+          rank: passiveRanks[slot.slot_index]?.[pa.index] ?? pa.invested_points,
+          isPassive: true,
+          modifierCount: pa.modifier_count,
+        }));
+
+        return (
+          <section key={slot.slot_index} className="card">
+            <div className="card-header">
+              <h3 className="card-title">
+                Mastery Slot {slot.slot_index + 1}: {slot.display_name}
+              </h3>
+              <select
+                value={selectedMastery}
+                disabled={saving}
+                onChange={(e) =>
+                  setSlotMasteries({
+                    ...slotMasteries,
+                    [slot.slot_index]: e.target.value,
+                  })
+                }
+              >
+                {MASTERY_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {isSwitched ? (
+              <div className="banner warn" style={{ margin: 0 }}>
+                <span>
+                  Switching to <strong>{selectedMastery || "Empty"}</strong> refunds invested
+                  points and updates the character&apos;s class title on apply.
+                </span>
               </div>
-
-              {isSwitched ? (
-                <div className="banner warn" style={{ margin: "0 0 12px" }}>
-                  <span>
-                    Switching to <strong>{selectedMastery || "Empty"}</strong> refunds invested
-                    points and updates the character&apos;s class title on apply.
-                  </span>
-                </div>
-              ) : (
-                <>
-                  <div className="stat-editor-grid" style={{ marginBottom: 14 }}>
-                    <div className="stat-label">
-                      <strong>Divinity / Mastery Points</strong>
-                      <span>Tears: {slot.tears}</span>
-                    </div>
-                    <div className="stepper">
-                      <button
-                        type="button"
-                        disabled={saving || divVal <= 0}
-                        onClick={() =>
-                          setSlotDivinity({
-                            ...slotDivinity,
-                            [slot.slot_index]: Math.max(0, divVal - 1),
-                          })
-                        }
-                      >
-                        −
-                      </button>
-                      <input
-                        type="number"
-                        min={0}
-                        value={divVal}
-                        disabled={saving}
-                        onChange={(e) => {
-                          const n = Number.parseInt(e.target.value, 10);
-                          setSlotDivinity({
-                            ...slotDivinity,
-                            [slot.slot_index]: Number.isNaN(n) ? 0 : Math.max(0, n),
-                          });
-                        }}
-                      />
-                      <button
-                        type="button"
-                        disabled={saving}
-                        onClick={() =>
-                          setSlotDivinity({
-                            ...slotDivinity,
-                            [slot.slot_index]: divVal + 1,
-                          })
-                        }
-                      >
-                        +
-                      </button>
-                    </div>
-                  </div>
-
-                  {slot.actives.length === 0 && slot.passives.length === 0 ? (
-                    <div className="empty-state" style={{ padding: "18px 10px" }}>
-                      No ability slots saved for this mastery yet.
-                    </div>
-                  ) : (
-                    <>
-                      <div className="sub-tabs">
-                        <button
-                          type="button"
-                          className={`sub-tab ${tab === "actives" ? "active" : ""}`}
-                          onClick={() =>
-                            setActiveSubTab({ ...activeSubTab, [slot.slot_index]: "actives" })
-                          }
-                        >
-                          Active Skills ({slot.actives.length})
-                        </button>
-                        <button
-                          type="button"
-                          className={`sub-tab ${tab === "passives" ? "active" : ""}`}
-                          onClick={() =>
-                            setActiveSubTab({ ...activeSubTab, [slot.slot_index]: "passives" })
-                          }
-                        >
-                          Passive Skills ({slot.passives.length})
-                        </button>
-                      </div>
-
-                      <div className="skill-list">
-                        {(tab === "actives" ? slot.actives : slot.passives).map((ab) => {
-                          const map = tab === "actives" ? activeRanks : passiveRanks;
-                          const val = map[slot.slot_index]?.[ab.index] ?? ab.invested_points;
-                          const setVal = (next: number) => {
-                            if (tab === "actives") {
-                              setActiveRanks({
-                                ...activeRanks,
-                                [slot.slot_index]: {
-                                  ...(activeRanks[slot.slot_index] ?? {}),
-                                  [ab.index]: next,
-                                },
-                              });
-                            } else {
-                              setPassiveRanks({
-                                ...passiveRanks,
-                                [slot.slot_index]: {
-                                  ...(passiveRanks[slot.slot_index] ?? {}),
-                                  [ab.index]: next,
-                                },
-                              });
-                            }
-                          };
-
-                          return (
-                            <div
-                              key={`${tab}-${ab.index}`}
-                              className={`skill-row ${val > 0 ? "invested" : ""}`}
-                            >
-                              <div className="skill-info">
-                                <div className="skill-name">
-                                  {ab.display_name}
-                                  {ab.modifier_count > 0 && (
-                                    <span className="pill aegean" style={{ marginLeft: 8 }}>
-                                      {ab.modifier_count} mods
-                                    </span>
-                                  )}
-                                </div>
-                                {ab.description && (
-                                  <div className="skill-desc">{ab.description}</div>
-                                )}
-                              </div>
-                              <div className="stepper">
-                                <button
-                                  type="button"
-                                  disabled={saving || val <= 0}
-                                  onClick={() => setVal(Math.max(0, val - 1))}
-                                >
-                                  −
-                                </button>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  value={val}
-                                  disabled={saving}
-                                  onChange={(e) => {
-                                    const n = Number.parseInt(e.target.value, 10);
-                                    setVal(Number.isNaN(n) ? 0 : Math.max(0, n));
-                                  }}
-                                />
-                                <button
-                                  type="button"
-                                  disabled={saving}
-                                  onClick={() => setVal(val + 1)}
-                                >
-                                  +
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </>
-                  )}
-                </>
-              )}
-            </section>
-          );
-        })}
-      </div>
+            ) : slot.mastery_id ? (
+              <SkillTreeCanvas
+                masteryId={slot.mastery_id}
+                masteryName={slot.display_name}
+                divinity={divVal}
+                actives={activeNodes}
+                passives={passiveNodes}
+                disabled={saving}
+                onChangeDivinity={(next) =>
+                  setSlotDivinity({ ...slotDivinity, [slot.slot_index]: next })
+                }
+                onChangeSkillRank={(node, nextRank) => {
+                  const idx = Number(node.id.slice(2));
+                  if (node.isPassive) {
+                    setPassiveRanks({
+                      ...passiveRanks,
+                      [slot.slot_index]: {
+                        ...(passiveRanks[slot.slot_index] ?? {}),
+                        [idx]: nextRank,
+                      },
+                    });
+                  } else {
+                    setActiveRanks({
+                      ...activeRanks,
+                      [slot.slot_index]: {
+                        ...(activeRanks[slot.slot_index] ?? {}),
+                        [idx]: nextRank,
+                      },
+                    });
+                  }
+                }}
+              />
+            ) : (
+              <div className="empty-state" style={{ padding: "18px 10px" }}>
+                No mastery chosen in Slot {slot.slot_index + 1} yet. Pick one from the dropdown above to assign it.
+              </div>
+            )}
+          </section>
+        );
+      })}
     </div>
   );
 }
