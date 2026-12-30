@@ -11,6 +11,7 @@ import type {
   DetailedMasteryState,
   MasteryIconBundle,
   ReferenceDatabase,
+  ReleaseCheckResult,
   RenameResult,
   RespecRequest,
   SharedBuild,
@@ -20,6 +21,18 @@ import type {
   WorkspaceStatus,
   WorldMapPayload,
 } from "./types";
+
+export function getAppVersion(): Promise<string> {
+  return invoke<string>("get_app_version");
+}
+
+export function checkForUpdates(): Promise<ReleaseCheckResult> {
+  return invoke<ReleaseCheckResult>("check_for_updates");
+}
+
+export function openReleaseUrl(url: string): Promise<void> {
+  return invoke<void>("open_release_url", { url });
+}
 
 export function getWorkspaceStatus(): Promise<WorkspaceStatus> {
   return invoke<WorkspaceStatus>("get_workspace_status");

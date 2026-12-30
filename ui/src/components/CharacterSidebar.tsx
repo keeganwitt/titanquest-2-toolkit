@@ -3,6 +3,7 @@ import type {
   UnreadableCharacter,
   WorkspaceStatus,
 } from "../types";
+import { AppVersionWidget } from "./AppVersionWidget";
 
 interface Props {
   status: WorkspaceStatus | null;
@@ -53,6 +54,7 @@ export function CharacterSidebar({
             <h1 className="app-title">Titan Quest II Toolkit</h1>
           </div>
         </div>
+        <AppVersionWidget />
 
         {(gameRunning || (manifest?.present && manifest.mismatched_entries.length > 0)) && (
           <div className="status-pills">

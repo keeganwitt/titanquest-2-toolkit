@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod updates;
 mod window_state;
 
 use std::collections::{BTreeMap, HashMap};
@@ -890,6 +891,23 @@ async fn restore_backup(
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+fn get_app_version() -> String {
+    updates::current_app_version()
+}
+
+#[tauri::command]
+async fn check_for_updates() -> Result<updates::ReleaseCheckResult, String> {
+    tauri::async_runtime::spawn_blocking(updates::check_latest_release)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn open_release_url(url: String) -> Result<(), String> {
+    updates::open_release_url(&url)
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -897,6 +915,9 @@ fn main() {
         .setup(window_state::restore)
         .manage(AppState::new())
         .invoke_handler(tauri::generate_handler![
+            get_app_version,
+            check_for_updates,
+            open_release_url,
             get_workspace_status,
             set_custom_paths,
             list_characters,
