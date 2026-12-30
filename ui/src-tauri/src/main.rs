@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod window_state;
+
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -891,6 +893,8 @@ async fn restore_backup(
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .on_window_event(window_state::record)
+        .setup(window_state::restore)
         .manage(AppState::new())
         .invoke_handler(tauri::generate_handler![
             get_workspace_status,
