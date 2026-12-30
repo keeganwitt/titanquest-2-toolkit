@@ -37,6 +37,17 @@ All game strings, databases, soundtrack audio, and save data are read directly f
 - Contributor & agent guide: [`AGENTS.md`](./AGENTS.md)
 - Binary & save format specification: [`docs/file-formats/01-ue5-gvas-and-grimsave.md`](./docs/file-formats/01-ue5-gvas-and-grimsave.md)
 
+## Building a Release
+
+On `main`, commit the version in `ui/src-tauri/tauri.conf.json` and push it to `origin/main`. From PowerShell, preview the tag, then run the script when ready.
+
+```powershell
+.\scripts\release.ps1 -WhatIf
+.\scripts\release.ps1
+```
+
+Pushing the version tag starts the **Release build** workflow. Download the Windows MSI and NSIS installers from that run's **Artifacts** section.
+
 ## Running Locally
 
 ```powershell

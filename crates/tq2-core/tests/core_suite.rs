@@ -382,10 +382,15 @@ fn reference_codex_respec_inventory_and_soundtrack() {
 
 #[test]
 fn speculative_build_planner_and_share_code_round_trip() {
-    let loc = discover_install_dir()
-        .map(|d| LocalizationStore::load_from_install(&d))
-        .unwrap_or_default();
-    let db = discover_install_dir().map(|d| ReferenceDatabase::load_from_install(&d, &loc));
+    let install = tempdir().unwrap();
+    let masteries = install.path().join("TQ2/Content/TQ2/Data/Text/Masteries");
+    fs::create_dir_all(&masteries).unwrap();
+    fs::write(
+        masteries.join("st_masteries.csv"),
+        "Key,Text\nmastery_combination_name_storm_warfare,Fixture Tempest\n",
+    )
+    .unwrap();
+    let loc = LocalizationStore::load_from_install(install.path());
 
     let mut input = BuildInput {
         level: 30,
@@ -417,8 +422,8 @@ fn speculative_build_planner_and_share_code_round_trip() {
         "/JsonData/TQ2/Items/relic/da_socket_relic_achilles_01".to_string(),
     );
 
-    let stats = calculate_build(&input, db.as_ref(), &loc);
-    assert_eq!(stats.class_title, "Tempest");
+    let stats = calculate_build(&input, None, &loc);
+    assert_eq!(stats.class_title, "Fixture Tempest");
     assert_eq!(stats.fitness, 34);
     assert_eq!(stats.cunning, 24);
     assert_eq!(stats.resolve, 38);
@@ -442,6 +447,9 @@ fn speculative_build_planner_and_share_code_round_trip() {
     assert!(decode_build_share_code("TQ2B1:not-valid-zlib!!!").is_err());
 
     if let Some(save_dir) = default_save_dir() {
+        let loc = discover_install_dir()
+            .map(|dir| LocalizationStore::load_from_install(&dir))
+            .unwrap_or_default();
         let chars = scan_characters(&save_dir);
         if let Some(first) = chars.first() {
             let det = load_character_detail(first, &loc).unwrap();
