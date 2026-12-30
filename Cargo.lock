@@ -3822,6 +3822,7 @@ dependencies = [
  "base64 0.22.1",
  "bcn-decode",
  "crc32fast",
+ "dirs",
  "flate2",
  "fsbex",
  "oozextract",

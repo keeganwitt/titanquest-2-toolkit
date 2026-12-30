@@ -37,6 +37,10 @@ All game strings, databases, soundtrack audio, and save data are read directly f
 - Contributor & agent guide: [`AGENTS.md`](./AGENTS.md)
 - Binary & save format specification: [`docs/file-formats/01-ue5-gvas-and-grimsave.md`](./docs/file-formats/01-ue5-gvas-and-grimsave.md)
 
+## Steam and Proton paths
+
+On Linux, the toolkit can look up Steam game libraries, including native and Flatpak Steam installations, and locate saves in the game's Proton prefix. Linux installer builds and the Proton running-game write guard are tracked separately.
+
 ## Building a Release
 
 On `main`, commit the version in `ui/src-tauri/tauri.conf.json` and push it to `origin/main`. From PowerShell, preview the tag, then run the script when ready.

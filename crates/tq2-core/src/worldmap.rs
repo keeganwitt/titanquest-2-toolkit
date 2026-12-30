@@ -54,6 +54,10 @@ struct CachedWorldMapMeta {
 }
 
 pub fn worldmap_cache_dir() -> PathBuf {
+    #[cfg(target_os = "linux")]
+    if let Some(base) = dirs::cache_dir() {
+        return base.join("TitanQuest2Toolkit").join("worldmap");
+    }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         PathBuf::from(local)
             .join("TitanQuest2Toolkit")
