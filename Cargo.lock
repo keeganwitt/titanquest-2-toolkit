@@ -3688,6 +3688,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "tempfile",
  "tq2-core",
 ]
 
