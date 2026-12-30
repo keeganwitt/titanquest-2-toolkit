@@ -4,6 +4,38 @@ An independent, open-source, local-first Windows desktop toolkit for **Titan Que
 
 All game strings, databases, soundtrack audio, and save data are read directly from your local Titan Quest II installation and `%LOCALAPPDATA%\TQ2\Saved\SaveGames`—no copyrighted assets are bundled and no external scraping is required.
 
+## Screenshots
+
+### Character sheet
+
+Review the character's attributes, mastery points, discovered waypoints, and quest rewards.
+
+![Apollonius's character sheet with attributes, combat records, and discovered waypoints](./docs/screenshots/character-sheet.png)
+
+### Equipped gear
+
+Inspect equipped items alongside a 3D preview of the character wearing them.
+
+![Apollonius wearing equipped armor in the 3D viewer, with helmet details open](./docs/screenshots/equipped-gear.png)
+
+### Build planner
+
+Plan a Tempest with Warfare and Storm, then inspect active skills, Divinity tiers, and point budgets.
+
+![Tempest build planner with the Warfare skill tree, Rain of Arrows selected, and point budgets](./docs/screenshots/build-planner.webp)
+
+### Item codex
+
+Filter the local item catalog to socketable charms and relics.
+
+![Item codex filtered to socketables, showing charm icons and names](./docs/screenshots/item-codex.webp)
+
+### World codex
+
+Browse quests, buff shrines, rituals, and regions from the local game data.
+
+![World codex with panels for quests, buff shrines and rituals, and world regions](./docs/screenshots/world-codex.webp)
+
 ## Implemented Features
 
 - **Lossless UE5 GVAS v3 & `GrimSave` Core (`tq2-core`)**
